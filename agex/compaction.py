@@ -197,8 +197,22 @@ def _text(message: Message) -> str:
     return "\n".join(parts)
 
 
+#: What one image is taken to cost in a request, in tokens: about the
+#: most Claude charges for one (it scales an image down to fit, and
+#: charges by area); other providers charge less. Text alone would
+#: leave every screenshot sent since the last reported reply out of the
+#: request's size.
+IMAGE_TOKENS = 1_600
+
+
+def _images(message: Message) -> int:
+    return sum(len(p.images) for p in message.parts if isinstance(p, ToolResult))
+
+
 def _size(messages: Sequence[Message]) -> int:
-    return sum(estimate_tokens(_text(m)) + 4 for m in messages)
+    return sum(
+        estimate_tokens(_text(m)) + 4 + IMAGE_TOKENS * _images(m) for m in messages
+    )
 
 
 def _measure(

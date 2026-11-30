@@ -259,3 +259,17 @@ def test_a_reply_settled_for_another_fold_loses_its_item_ids():
     assert settled.parts[1].details == {"keep": 1}
     only = Message(id="n", role="assistant", parts=(Thinking(text="t"),))
     assert _settled(only, "new") is None
+
+
+def test_an_image_counts_toward_a_requests_size():
+    """A screenshot a tool returned since the last reported reply counts
+    toward the request: 1,600 tokens each, beside its text."""
+    from agex.compaction import IMAGE_TOKENS, _size
+    from agex.record import Image, Message, ToolResult
+
+    def result(*images):
+        part = ToolResult(call_id="c1", name="test_app", content="PASS", images=images)
+        return Message(id="m1", role="user", parts=(part,))
+
+    shot = Image(data="iVBORw0KGgo=", media_type="image/png")
+    assert _size([result(shot, shot)]) == _size([result()]) + 2 * IMAGE_TOKENS
