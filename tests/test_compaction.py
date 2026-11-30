@@ -261,15 +261,76 @@ def test_a_reply_settled_for_another_fold_loses_its_item_ids():
     assert _settled(only, "new") is None
 
 
+def _png_header(width: int, height: int) -> bytes:
+    """A PNG's signature and IHDR: all a size is read from."""
+    import struct
+
+    return b"\x89PNG\r\n\x1a\n" + struct.pack(
+        ">I4sIIBBBBB", 13, b"IHDR", width, height, 8, 2, 0, 0, 0
+    )
+
+
 def test_an_image_counts_toward_a_requests_size():
     """A screenshot a tool returned since the last reported reply counts
-    toward the request: 1,600 tokens each, beside its text."""
-    from agex.compaction import IMAGE_TOKENS, _size
+    toward the request: Claude's most for a desktop one, Gemini's tiles
+    for a large one, and Claude's most for one whose size isn't known."""
+    import base64
+
+    from agex.compaction import IMAGE_TOKENS, _size, image_tokens
     from agex.record import Image, Message, ToolResult
 
     def result(*images):
         part = ToolResult(call_id="c1", name="test_app", content="PASS", images=images)
         return Message(id="m1", role="user", parts=(part,))
 
-    shot = Image(data="iVBORw0KGgo=", media_type="image/png")
-    assert _size([result(shot, shot)]) == _size([result()]) + 2 * IMAGE_TOKENS
+    def png(width, height):
+        return Image(
+            data=base64.b64encode(_png_header(width, height)).decode(),
+            media_type="image/png",
+        )
+
+    desktop, large = png(1280, 800), png(3840, 2400)
+    assert image_tokens(desktop) == IMAGE_TOKENS
+    assert image_tokens(large) == 258 * 5 * 4
+    assert (
+        image_tokens(Image(data="not an image", media_type="image/png")) == IMAGE_TOKENS
+    )
+    assert (
+        _size([result(desktop, large)]) == _size([result()]) + IMAGE_TOKENS + 258 * 20
+    )
+
+
+def test_an_images_size_is_read_from_its_header():
+    import struct
+
+    from agex.compaction import image_size
+
+    gif = b"GIF89a" + struct.pack("<HH", 640, 480)
+    vp8x = (
+        b"RIFF\0\0\0\0WEBPVP8X"
+        + b"\0" * 8
+        + (1279).to_bytes(3, "little")
+        + (799).to_bytes(3, "little")
+    )
+    vp8l_bits = (1279) | (799 << 14)
+    vp8l = (
+        b"RIFF\0\0\0\0WEBPVP8L\0\0\0\0\x2f"
+        + vp8l_bits.to_bytes(4, "little")
+        + b"\0" * 5
+    )
+    vp8 = (
+        b"RIFF\0\0\0\0WEBPVP8 \0\0\0\0"
+        + b"\0\0\0\x9d\x01\x2a"
+        + struct.pack("<HH", 1280, 800)
+    )
+    app0 = b"\xff\xe0" + struct.pack(">H", 16) + b"JFIF\0" + b"\0" * 9
+    sof0 = b"\xff\xc0" + struct.pack(">HBHHB", 11, 8, 800, 1280, 3)
+    jpeg = b"\xff\xd8" + app0 + sof0 + b"\0" * 9
+    assert image_size(_png_header(1280, 800)) == (1280, 800)
+    assert image_size(gif) == (640, 480)
+    assert image_size(vp8x) == (1280, 800)
+    assert image_size(vp8l) == (1280, 800)
+    assert image_size(vp8) == (1280, 800)
+    assert image_size(jpeg) == (1280, 800)
+    assert image_size(b"\x89PNG\r\n") is None
+    assert image_size(b"plain text") is None

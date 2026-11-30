@@ -49,6 +49,7 @@ a fold folds again at the next step, a summary call each time.
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -74,7 +75,7 @@ from nontainer.turns import Compacted, TurnEvent
 from nontainer.turns import Usage as UsageEvent
 
 from .providers import Provider, Reply, Settings, ToolSpec
-from .record import Message, Text, Thinking, ToolCall, ToolResult, Usage, new_id
+from .record import Image, Message, Text, Thinking, ToolCall, ToolResult, Usage, new_id
 
 __all__ = ["Prepared", "request"]
 
@@ -197,22 +198,89 @@ def _text(message: Message) -> str:
     return "\n".join(parts)
 
 
-#: What one image is taken to cost in a request, in tokens: about the
-#: most Claude charges for one (it scales an image down to fit, and
-#: charges by area); other providers charge less. Text alone would
-#: leave every screenshot sent since the last reported reply out of the
-#: request's size.
+#: The least one image is taken to cost in a request, in tokens: about
+#: the most Claude charges for one (it scales an image down to fit, and
+#: charges by area), and what an image of a size its header doesn't give
+#: is taken at. Text alone would leave every screenshot sent since the
+#: last reported reply out of the request's size.
 IMAGE_TOKENS = 1_600
 
+#: Gemini tiles an image past 384 pixels into squares of this side, at
+#: ``_GEMINI_TILE_TOKENS`` each: for a large screenshot (an ``hd`` or a
+#: sized viewport) more than Claude's most.
+_GEMINI_TILE = 768
+_GEMINI_TILE_TOKENS = 258
 
-def _images(message: Message) -> int:
-    return sum(len(p.images) for p in message.parts if isinstance(p, ToolResult))
+#: How much of an image's base64 is read for its size: its header, and
+#: for a JPEG the segments before its frame.
+_HEADER_CHARS = 1 << 18
+
+
+def image_size(data: bytes) -> tuple[int, int] | None:
+    """An image's width and height, from its header: PNG, GIF, JPEG or
+    WebP; ``None`` for anything else, or a header cut short."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24:
+        return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    if data[:6] in (b"GIF87a", b"GIF89a") and len(data) >= 10:
+        return int.from_bytes(data[6:8], "little"), int.from_bytes(data[8:10], "little")
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP" and len(data) >= 30:
+        kind = data[12:16]
+        if kind == b"VP8 ":
+            width = int.from_bytes(data[26:28], "little") & 0x3FFF
+            return width, int.from_bytes(data[28:30], "little") & 0x3FFF
+        if kind == b"VP8L":
+            bits = int.from_bytes(data[21:25], "little")
+            return (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+        if kind == b"VP8X":
+            width = int.from_bytes(data[24:27], "little") + 1
+            return width, int.from_bytes(data[27:30], "little") + 1
+        return None
+    if data[:2] == b"\xff\xd8":
+        i = 2
+        while i + 9 <= len(data) and data[i] == 0xFF:
+            marker = data[i + 1]
+            if marker == 0xFF:  # fill byte
+                i += 1
+                continue
+            if marker == 0x01 or 0xD0 <= marker <= 0xD8:  # no length
+                i += 2
+                continue
+            if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                height = int.from_bytes(data[i + 5 : i + 7], "big")
+                return int.from_bytes(data[i + 7 : i + 9], "big"), height
+            i += 2 + int.from_bytes(data[i + 2 : i + 4], "big")
+        return None
+    return None
+
+
+def image_tokens(image: Image) -> int:
+    """What ``image`` is taken to cost in a request: the more of Claude's
+    most and Gemini's tiles for its size. OpenAI's tile models charge
+    less; its patch models (the mini and nano ones) somewhat more for a
+    large image."""
+    head = image.data[:_HEADER_CHARS]
+    try:
+        size = image_size(base64.b64decode(head[: len(head) - len(head) % 4]))
+    except ValueError:  # not base64: nothing to read a size from
+        size = None
+    if size is None:
+        return IMAGE_TOKENS
+    width, height = size
+    tiles = -(-width // _GEMINI_TILE) * -(-height // _GEMINI_TILE)
+    return max(IMAGE_TOKENS, _GEMINI_TILE_TOKENS * tiles)
+
+
+def _image_cost(message: Message) -> int:
+    return sum(
+        image_tokens(image)
+        for p in message.parts
+        if isinstance(p, ToolResult)
+        for image in p.images
+    )
 
 
 def _size(messages: Sequence[Message]) -> int:
-    return sum(
-        estimate_tokens(_text(m)) + 4 + IMAGE_TOKENS * _images(m) for m in messages
-    )
+    return sum(estimate_tokens(_text(m)) + 4 + _image_cost(m) for m in messages)
 
 
 def _measure(
