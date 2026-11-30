@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [Unreleased]
+
+### Fixed
+- **Compaction counts images in a request's size**: each image a tool returned since the last reported reply counts as 1,600 tokens (`IMAGE_TOKENS`), where text alone left the screenshots just returned out of the estimate.
+
 ## [0.13.1] - 2026-11-23
 
 ### Added
