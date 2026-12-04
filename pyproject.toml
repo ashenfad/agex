@@ -13,7 +13,6 @@ classifiers = [
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -22,14 +21,11 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
     "Typing :: Typed",
 ]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     # The world: workspaces, turns, the conversation plane, the tools.
-    # 0.11.0: what agent-defined tasks run on (specs as data, Sessions.of,
-    # HostObject factories, ask's own runner, an empty-view fork) and
-    # ws.runtime.interrupt, which a cancel stops a running call with.
-    # 0.11.6: nontainer.traces, which AgexTraces renders a session through.
-    "nontainer>=0.11.6",
+    # Named inboxes and follow-ups to running delegates.
+    "nontainer>=0.19.0",
     # The provider transport (pydantic_ai.direct); stable within 2.x.
     "pydantic-ai-slim>=2.54,<3",
     # Budgeted previews of a task's inputs, in the brief its model reads,
@@ -52,7 +48,7 @@ Issues = "https://github.com/ashenfad/agex/issues"
 [dependency-groups]
 dev = [
     "jsonschema",
-    # Tasks on a dud machine (its subprocess backend, Python 3.11+).
+    # Tasks on a dud machine (its subprocess backend).
     "nontainer[dud]",
     # Tables and arrays as task values (pulls in numpy); tables cross as Arrow.
     "pandas>=2",
@@ -82,7 +78,7 @@ ignore = ["E731"]
 
 [tool.pyright]
 include = ["agex", "examples", "tests/typing"]
-pythonVersion = "3.10"
+pythonVersion = "3.11"
 typeCheckingMode = "basic"
 
 [tool.pytest.ini_options]

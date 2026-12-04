@@ -306,6 +306,14 @@ class TaskRun:
         budget: Any = None,
         forked_at: str | None = None,
     ) -> Answer:
+        if self.done.is_set():
+            # A follow-up that missed this call's last model request can
+            # start a second run on this same runner. Preserve the typed
+            # reply for the caller and avoid repeating the task's effects.
+            return Answer(
+                status="declined",
+                text=f"The typed call has ended. Make a new call for this request.\n\n{task}",
+            )
         try:
             return await self._run(session)
         except Exception as error:

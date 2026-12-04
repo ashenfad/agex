@@ -18,7 +18,7 @@ agent code round, then the shape freeze for TS.
   nontainer.
 - **Each step's exit names the corpus scenarios that pin it,** where
   the step changes behaviour the corpora cover.
-- **Python >= 3.10, `uv run pytest`, Conventional Commits.**
+- **Python >= 3.11, `uv run pytest`, Conventional Commits.**
 
 ## Done
 
