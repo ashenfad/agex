@@ -21,7 +21,7 @@ def test_agex_imports():
         "TaskInterrupted",
         "TaskSpec",
     }
-    assert importlib.metadata.version("agex").startswith("0.13")
+    assert importlib.metadata.version("agex").startswith("0.14.")
 
 
 def test_the_stubs_import_without_the_loop():
