@@ -21,7 +21,7 @@ uv run ruff check .          # lint (pre-commit runs it, with ruff format)
 uv run pyright               # types (pre-commit runs it before a push)
 ```
 
-CI runs all three on every pull request: tests on Python 3.11-3.14,
+CI runs all three on every pull request: tests on Python 3.11-3.15,
 lint and types once. Without the extras, the tests that need a
 provider's SDK skip.
 
