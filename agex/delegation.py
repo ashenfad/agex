@@ -3,7 +3,7 @@
 A session made with ``sessions=True`` can delegate through its
 ``sessions`` tool. Each delegate is a fork of the session's world, run
 as a session of the same agent by :class:`Runner`, an async
-:class:`nontainer.SessionRunner`: it opens the fork with the parent's
+:class:`nontainer.AsyncSessionRunner`: it opens the fork with the parent's
 profile (a delegate holds no more than its parent), runs the task as the
 delegate's first turn, and wakes it until nothing it waits on is
 outstanding (:func:`nontainer.sessions.auntil_settled`). A delegate can
@@ -18,9 +18,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, TypeVar
 
-from nontainer import Answer, Profile, SessionRunner, Workspace
+from nontainer import Answer, Profile, Workspace
 from nontainer.sessions import Sessions, auntil_settled
 
 if TYPE_CHECKING:
@@ -77,13 +77,6 @@ async def _on_thread(call: Callable[[], T], undo: Callable[[T], Any]) -> T:
     return made
 
 
-def _as_runner(runner: Runner) -> SessionRunner:
-    """``runner`` as the ``SessionRunner`` a ``Sessions`` takes: the
-    protocol spells the synchronous ``run``, and an ``async def`` one is
-    taken at runtime, which the protocol can't say."""
-    return cast(SessionRunner, runner)
-
-
 def _cancel_running(helper: Sessions) -> None:
     for job in helper.list():
         if job.status == "running":
@@ -95,7 +88,7 @@ def _cancel_running(helper: Sessions) -> None:
 
 class Runner:
     """Runs ``agent`` as the delegates of the session on ``ws``: an async
-    :class:`nontainer.SessionRunner`, for ``Sessions(ws, Runner(agent,
+    :class:`nontainer.AsyncSessionRunner`, for ``Sessions(ws, Runner(agent,
     ws))``.
 
     Each delegate opens its fork with ``ws``'s profile, so it holds what
@@ -130,8 +123,15 @@ class Runner:
     def __repr__(self) -> str:
         return f"<Runner of {self.agent!r}>"
 
-    async def run(self, session: str, task: str, *, budget: Any = None) -> Answer:
-        from .agent import Session
+    async def run(
+        self,
+        session: str,
+        task: str,
+        *,
+        budget: Any = None,
+        forked_at: str | None = None,
+    ) -> Answer:
+        from .agent import Session, _session_inbox
 
         wakes = budget if isinstance(budget, int) else self.max_wakes
         child = await _on_thread(
@@ -141,8 +141,9 @@ class Runner:
         try:
             helper = Sessions(
                 child,
-                _as_runner(Runner(self.agent, child, max_wakes=self.max_wakes)),
+                Runner(self.agent, child, max_wakes=self.max_wakes),
                 loop=asyncio.get_running_loop(),
+                inbox=_session_inbox(child),
             )
             try:
                 delegate = Session(self.agent, child, sessions=helper)

@@ -29,7 +29,13 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
-from nontainer import NotSupportedError, Profile, SessionRunner, Workspace, conversation
+from nontainer import (
+    AsyncSessionRunner,
+    NotSupportedError,
+    Profile,
+    Workspace,
+    conversation,
+)
 from nontainer.adapters.render import toolkit_instructions
 from nontainer.adapters.tools import Tool, ToolOutput, Toolset
 from nontainer.compaction import Policy
@@ -429,6 +435,13 @@ class Agent:
         return Task(self, fn, names=dict(sys._getframe(1).f_locals))
 
 
+def _session_inbox(ws: Workspace) -> Inbox:
+    try:
+        return ws.inbox()
+    except NotSupportedError:
+        return Inbox()
+
+
 class Session:
     """An agent driving one workspace, turn by turn.
 
@@ -436,6 +449,11 @@ class Session:
     same from a coroutine; ``stream`` starts a turn and hands back its
     events as they happen (a :class:`RunStream`). ``inbox`` takes notes
     mid-turn: each lands on the next tool result.
+
+    By default a session reads its workspace's named inbox when the store
+    supports one. Passing an inbox selects the queue the turn reads.
+    A supplied helper that posts answers into an inbox must post to the
+    same queue; omitting ``inbox`` adopts that helper's inbox.
 
     A turn is a task of its own, so it belongs to the session, not to
     whoever watches it: leaving a stream early stops watching, and the
@@ -498,18 +516,20 @@ class Session:
             )
         self.agent = agent
         self.ws = ws
-        self.inbox = inbox if inbox is not None else Inbox()
+        if inbox is None and isinstance(sessions, Sessions):
+            inbox = sessions.inbox
+        self.inbox = inbox if inbox is not None else _session_inbox(ws)
         self._own_toolset = toolset
         self._extra_tools = tuple(tools)
         # a helper the session builds is built by its first turn, on that
         # turn's loop; its loop is also the sign that closing it is the
         # session's to do
-        self._runner: SessionRunner | None = None
+        self._runner: AsyncSessionRunner | None = None
         if sessions is True:
-            from .delegation import Runner, _as_runner
+            from .delegation import Runner
 
             # made now, so a world that can't delegate is refused now
-            self._runner = _as_runner(Runner(agent, ws))
+            self._runner = Runner(agent, ws)
         self._sessions_loop: asyncio.AbstractEventLoop | None = None
         self.sessions: Sessions | None = None
         """The helper the agent delegates through, if it can: one built
@@ -572,7 +592,7 @@ class Session:
         if self._runner is None:
             return
         if self._sessions_loop is None:
-            self._use(Sessions(self.ws, self._runner, loop=loop))
+            self._use(Sessions(self.ws, self._runner, loop=loop, inbox=self.inbox))
             self._sessions_loop = loop
         elif loop is not self._sessions_loop:
             raise RuntimeError(
@@ -961,13 +981,14 @@ class Session:
                             images=_images(called) if self.toolset.vision else (),
                         )
                     )
-                    delivered, notes = await turn.adeliver(output)
-                    if notes:
-                        push(_delivered(notes))
-                        results[-1] = replace(results[-1], content=delivered)
+                    done = self._done()
+                    if not done:
+                        delivered, notes = await turn.adeliver(output)
+                        if notes:
+                            push(_delivered(notes))
+                            results[-1] = replace(results[-1], content=delivered)
                     push(unended)
                     unended = None
-                    done = self._done()
                     if done:
                         break
                 if done:

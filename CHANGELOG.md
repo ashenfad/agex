@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Sessions use the workspace's named inbox when available.** A parent can steer a running delegate with `sessions.ask(task, resume=name)`.
+- **Completed typed calls keep their original result.** A typed call declines a follow-up that would rerun it after completion.
+- **Requires Python 3.11+ and nontainer 0.19.0+.** For disk stores written by nontainer 0.16 or earlier, stop all users of the store and run `python -m nontainer.store_upgrade STORE` once. Upgrade all readers before using the new inbox and ledger states.
+
 ### Fixed
 - **Compaction counts images in a request's size**: each image a tool returned since the last reported reply counts by its size (read from its header): Claude's most, 1,600 tokens (`IMAGE_TOKENS`), or Gemini's 258 per 768-pixel tile when that is more, where text alone left the screenshots just returned out of the estimate.
 
