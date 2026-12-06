@@ -9,8 +9,9 @@ it.
 
 Each turn is one run inside ``ws.turn``. The model is asked; the tools it
 calls run against the workspace (each mutating call committed as it
-lands); notes queued mid-turn ride the tool results; and the loop goes
-round until the model answers without calling a tool. The turn's end
+lands); notes queued mid-turn are delivered as the tool results land
+and go to the model in a user message after the round's results; and
+the loop goes round until the model answers without calling a tool. The turn's end
 stores the run (agex's own record, :mod:`agex.record`), settles the
 inbox and lands one commit stamped with how the run ended.
 """
@@ -39,7 +40,7 @@ from nontainer import (
 from nontainer.adapters.render import toolkit_instructions
 from nontainer.adapters.tools import Tool, ToolOutput, Toolset
 from nontainer.compaction import Policy
-from nontainer.inbox import Inbox, Note
+from nontainer.inbox import Inbox, Note, note_images
 from nontainer.sessions import Sessions, answer_notes
 from nontainer.turns import (
     Delivered,
@@ -167,14 +168,40 @@ def _images(output: ToolOutput) -> tuple[Image, ...]:
 
 
 def _without_images(message: Message) -> Message:
-    if not any(isinstance(p, ToolResult) and p.images for p in message.parts):
+    if not any(
+        isinstance(p, Image) or (isinstance(p, ToolResult) and p.images)
+        for p in message.parts
+    ):
         return message
     return replace(
         message,
         parts=tuple(
             replace(p, images=()) if isinstance(p, ToolResult) else p
             for p in message.parts
+            if not isinstance(p, Image)
         ),
+    )
+
+
+def _note_images(notes: Sequence[Note]) -> tuple[Image, ...]:
+    """The images the notes carry, as the record keeps them, in the order
+    the notes' text names them."""
+    return tuple(
+        Image(data=base64.b64encode(image.png).decode("ascii"), media_type="image/png")
+        for image in note_images(notes)
+    )
+
+
+def _notes_message(
+    texts: Sequence[str], notes: Sequence[Note], vision: bool
+) -> Message:
+    """The user message a round's notes go to the model in, after its tool
+    results: a model reads that slot as someone speaking, where text
+    inside a tool result reads as the tool's output, or as an injection.
+    The notes' images follow their text, for a model that takes them."""
+    images = _note_images(notes) if vision else ()
+    return Message(
+        id=new_id(), role="user", parts=(Text(text="\n\n".join(texts)), *images)
     )
 
 
@@ -448,7 +475,9 @@ class Session:
     ``say`` runs a turn and returns its :class:`Outcome`; ``asay`` is the
     same from a coroutine; ``stream`` starts a turn and hands back its
     events as they happen (a :class:`RunStream`). ``inbox`` takes notes
-    mid-turn: each lands on the next tool result.
+    mid-turn: each is delivered with the next tool result, in a user
+    message after the round's results, where a model reads it as someone
+    speaking rather than as a tool's output.
 
     By default a session reads its workspace's named inbox when the store
     supports one. Passing an inbox selects the queue the turn reads.
@@ -464,7 +493,8 @@ class Session:
     ``True`` builds a helper whose delegates are sessions of this same
     agent (:class:`~agex.delegation.Runner`), or pass a
     :class:`nontainer.sessions.Sessions` of your own. Answers that land
-    mid-turn ride the next tool result, as a note in ``inbox`` does; one
+    mid-turn go out with the next tool result, as a note in ``inbox``
+    does; one
     that lands between turns is waiting for the next, or for ``wake``,
     a turn that opens with what is waiting. A helper the session builds
     is built by its first turn and runs the delegates on that turn's
@@ -840,6 +870,10 @@ class Session:
         external: BaseException | None = None
         calls: list[ToolCall] = []
         results: list[ToolResult] = []
+        # the round's notes, delivered as its results landed: they go to
+        # the model in a message after the round's tool results
+        held: list[str] = []
+        held_notes: list[Note] = []
         # the ToolEnded a call still owes the stream: cut_off until the
         # tool returns, its own output once it has
         unended: ToolEnded | None = None
@@ -864,10 +898,14 @@ class Session:
         try:
             push(RunStarted(run_id=run_id))
             if wake:
-                opening = await turn.aopening()
+                vision = self.toolset.vision
+                opening = await turn.aopening(vision=vision)
+                images = _note_images(turn.opened) if vision else ()
                 messages.append(
                     Message(
-                        id=new_id(), role="user", parts=(Text(text=opening or WOKEN),)
+                        id=new_id(),
+                        role="user",
+                        parts=(Text(text=opening or WOKEN), *images),
                     )
                 )
             # every model call counts against max_steps, summaries too
@@ -906,6 +944,8 @@ class Session:
                 fold = prepared.fold
                 # a reply to a request that carried the notice
                 after_notice = told
+                # the notes delivered so far go out with this request
+                self.toolset.read()
                 async for event in self._provider.stream(
                     prepared.messages, self._specs, self.agent.settings
                 ):
@@ -983,10 +1023,17 @@ class Session:
                     )
                     done = self._done()
                     if not done:
-                        delivered, notes = await turn.adeliver(output)
+                        noted, notes = await turn.adeliver_apart(
+                            vision=self.toolset.vision
+                        )
                         if notes:
                             push(_delivered(notes))
-                            results[-1] = replace(results[-1], content=delivered)
+                            held.append(noted)
+                            held_notes.extend(notes)
+                            # the model reads them only once the round
+                            # ends: until then they still wait, and detach
+                            # the round's next call
+                            self.toolset.unread(notes)
                     push(unended)
                     unended = None
                     if done:
@@ -1003,6 +1050,11 @@ class Session:
                     )
                     break
                 messages.append(Message(id=new_id(), role="tool", parts=tuple(results)))
+                if held:
+                    messages.append(
+                        _notes_message(held, held_notes, self.toolset.vision)
+                    )
+                    held, held_notes = [], []
                 calls = []
                 if limit is not None and spent >= limit and not told:
                     # a message of the user's, not a tool's result: models
@@ -1080,6 +1132,12 @@ class Session:
                     messages.append(
                         Message(id=new_id(), role="tool", parts=(*results, *left))
                     )
+                    if held:
+                        # delivered: the stored run keeps them, as the
+                        # turn's end settles them
+                        messages.append(
+                            _notes_message(held, held_notes, self.toolset.vision)
+                        )
                 if status in ("cancelled", "failed"):
                     messages.append(closing_note(note))
                 run = Run(

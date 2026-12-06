@@ -25,7 +25,7 @@ async def test_follow_up_to_running_delegate(carry):
     received = []
 
     def reply(sent):
-        if sent[1] == "open the parent":
+        if sent[1][1] == "open the parent":
             return says("ready")
         if not received:
             # The runner has entered the child, just before its first reply.
@@ -107,7 +107,7 @@ def number() -> int:
 print(number())"""
 
     def reply(sent):
-        if sent[1] == "LEAD":
+        if sent[1][1] == "LEAD":
             return (
                 calls("run_python", code=definition) if len(sent) == 2 else says("ok")
             )

@@ -122,8 +122,11 @@ with how the run ended.
   A cancelled or failed turn keeps its work, closed with a note saying
   why, so the next turn's model knows where it stopped. None of the
   endings raise.
-- **Steering:** a note put in `inbox` mid-turn rides the next tool
-  result.
+- **Steering:** a note put in `inbox` mid-turn is delivered with the
+  next tool result and goes to the model in a user message after the
+  round's results (with the images it carries, for a model that takes
+  them). Inside a tool result, a person's words read as the tool's
+  output, and Claude can dismiss them as a prompt injection.
 - **A session reads only its own loop's conversations.** A workspace
   agno wrote is refused, because its runs are in agno's format.
 - **A session's conversation reads as files** through nontainer's
@@ -396,8 +399,8 @@ same agent by `agex.delegation.Runner`:
   profile, and can delegate in turn.
 - **The runner is async,** scheduled on the parent's event loop rather
   than a thread each, so a delegate's model latency holds no thread.
-- **Answers land as notes:** one that lands mid-turn rides the next
-  tool result, and one that lands between turns waits for the next turn,
+- **Answers land as notes:** one that lands mid-turn goes out with the
+  next tool result, and one that lands between turns waits for the next turn,
   or for `wake()`, a turn that opens with what is waiting.
 - **`close()` waits for the delegates** the session started. A stop of
   the parent's turn doesn't stop them: they are sessions of their own,

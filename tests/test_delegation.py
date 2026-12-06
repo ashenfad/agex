@@ -30,7 +30,7 @@ def routed(**scripts):
     queues = {key: list(steps) for key, steps in scripts.items()}
 
     def next_step(sent):
-        first = sent[1] if len(sent) > 1 else ""
+        first = sent[1][1] if len(sent) > 1 else ""
         for key, queue in queues.items():
             if first.startswith(key):
                 assert queue, f"{key}'s script ran out"

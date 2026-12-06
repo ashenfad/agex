@@ -274,8 +274,8 @@ def _image_cost(message: Message) -> int:
     return sum(
         image_tokens(image)
         for p in message.parts
-        if isinstance(p, ToolResult)
-        for image in p.images
+        for image in (p.images if isinstance(p, ToolResult) else (p,))
+        if isinstance(image, Image)
     )
 
 

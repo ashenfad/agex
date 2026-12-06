@@ -104,7 +104,7 @@ def test_the_agent_tasks_example(capsys):
 
     def next_step(sent):
         # the lead's first message is the prompt; a helper's is its brief
-        if len(sent) > 1 and sent[1].startswith("reviews.json"):
+        if len(sent) > 1 and sent[1][1].startswith("reviews.json"):
             return lead.pop(0)
         return runs("task.success('positive')")
 

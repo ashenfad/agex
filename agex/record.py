@@ -106,8 +106,10 @@ class ToolCall:
 
 @dataclass(frozen=True, kw_only=True)
 class Image:
-    """An image a tool returned for the model to see: ``data`` is the
-    image base64-encoded, ``media_type`` its type (``image/png``)."""
+    """An image for the model to see: ``data`` is the image
+    base64-encoded, ``media_type`` its type (``image/png``). On a tool
+    result it is one the tool returned; as a part of a user message, one
+    that came with the notes the message carries."""
 
     kind: Literal["image"] = "image"
     data: str
@@ -129,7 +131,7 @@ class ToolResult:
     images: tuple[Image, ...] = ()
 
 
-Part = Text | Thinking | ToolCall | ToolResult
+Part = Text | Thinking | ToolCall | ToolResult | Image
 
 Role = Literal["system", "user", "assistant", "tool"]
 """Who a message is from. ``tool`` messages hold tool results; an

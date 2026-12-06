@@ -111,6 +111,12 @@ def _unreachable(error: BaseException) -> bool:
 # -- agex messages to pydantic-ai ---------------------------------------------------
 
 
+def _binary(image: Image) -> pai.BinaryContent:
+    return pai.BinaryContent(
+        data=base64.b64decode(image.data), media_type=image.media_type
+    )
+
+
 def _request_parts(message: Message) -> list[pai.ModelRequestPart]:
     if message.role == "system":
         return [
@@ -119,22 +125,20 @@ def _request_parts(message: Message) -> list[pai.ModelRequestPart]:
             if isinstance(p, Text)
         ]
     if message.role == "user":
-        texts = [p.text for p in message.parts if isinstance(p, Text)]
-        return [pai.UserPromptPart(content=texts[0] if len(texts) == 1 else texts)]
+        content: list[str | pai.BinaryContent] = [
+            p.text if isinstance(p, Text) else _binary(p)
+            for p in message.parts
+            if isinstance(p, (Text, Image))
+        ]
+        if len(content) == 1 and isinstance(content[0], str):
+            return [pai.UserPromptPart(content=content[0])]
+        return [pai.UserPromptPart(content=content)]
     return [
         pai.ToolReturnPart(
             tool_name=p.name,
             # the images go with the text, and each provider sends them
             # where it takes them: in the tool result, or after it
-            content=[
-                p.content,
-                *(
-                    pai.BinaryContent(
-                        data=base64.b64decode(i.data), media_type=i.media_type
-                    )
-                    for i in p.images
-                ),
-            ]
+            content=[p.content, *(_binary(i) for i in p.images)]
             if p.images
             else p.content,
             tool_call_id=p.call_id,
@@ -334,16 +338,25 @@ def from_messages(messages: Sequence[pai.ModelMessage]) -> list[Message]:
                 )
             elif isinstance(part, pai.UserPromptPart):
                 content = part.content
-                texts = (
-                    [content]
-                    if isinstance(content, str)
-                    else [c for c in content if isinstance(c, str)]
-                )
+                items = [content] if isinstance(content, str) else list(content)
                 out.append(
                     Message(
                         id=new_id(),
                         role="user",
-                        parts=tuple(Text(text=t) for t in texts),
+                        parts=tuple(
+                            Text(text=c)
+                            if isinstance(c, str)
+                            else Image(
+                                data=base64.b64encode(c.data).decode("ascii"),
+                                media_type=c.media_type,
+                            )
+                            for c in items
+                            if isinstance(c, str)
+                            or (
+                                isinstance(c, pai.BinaryContent)
+                                and c.media_type.startswith("image/")
+                            )
+                        ),
                     )
                 )
             elif isinstance(part, pai.RetryPromptPart):
