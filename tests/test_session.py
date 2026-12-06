@@ -133,7 +133,10 @@ def test_stream_yields_events_as_they_happen_and_leaves_the_outcome(ws):
     assert any(isinstance(e, Usage) and e.input_tokens > 0 for e in events)
 
 
-def test_a_note_queued_mid_turn_rides_the_next_tool_result(ws):
+def test_a_note_queued_mid_turn_goes_out_after_the_next_tool_result(ws):
+    """Delivered as the tool result lands, and sent in a user message after
+    the round's results: inside a tool result, a person's words read as
+    the tool's output, or as an injection."""
     session = agent(writes("/workspace/a.txt", "A"), says("ok")).session(ws)
     note = session.inbox.put("also mention the date")
     outcome = session.say("write a")
@@ -149,8 +152,18 @@ def test_a_note_queued_mid_turn_rides_the_next_tool_result(ws):
     assert [n.id for n in delivered.notes] == [note.id]
     ended = next(e for e in outcome.events if isinstance(e, ToolEnded))
     assert "also mention the date" not in ended.result
-    (result,) = session.runs[0].messages[2].parts
-    assert "also mention the date" in result.content  # what the model read
+    tool, notes = session.runs[0].messages[2:4]
+    (result,) = tool.parts
+    assert tool.role == "tool" and "also mention the date" not in result.content
+    assert notes.role == "user" and notes.text.endswith("also mention the date")
+    assert "---- inbox ----" not in notes.text
+    # what the model read: the note after the tool result, as the user's
+    last = session.agent.provider.seen[-1][-1]
+    assert [type(part).__name__ for part in last.parts] == [
+        "ToolReturnPart",
+        "UserPromptPart",
+    ]
+    assert last.parts[1].content == notes.text
     assert session.inbox.pending() == [] and session.inbox.delivered() == []
 
 

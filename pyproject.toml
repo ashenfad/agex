@@ -24,8 +24,9 @@ classifiers = [
 requires-python = ">=3.11"
 dependencies = [
     # The world: workspaces, turns, the conversation plane, the tools.
-    # Named inboxes and follow-ups to running delegates.
-    "nontainer>=0.19.0",
+    # Notes delivered for a message of their own (Turn.deliver_apart), and
+    # the conformance clock that takes each message's role.
+    "nontainer>=0.20.0",
     # The provider transport (pydantic_ai.direct); stable within 2.x.
     "pydantic-ai-slim>=2.54,<3",
     # Budgeted previews of a task's inputs, in the brief its model reads,

@@ -12,8 +12,9 @@ pydantic-ai's ``FunctionModel``, so the request and the reply go
 through the same mapping and streaming a real model's do. Tool calls
 get ids of their own (``call_1``, ``call_2``, …), as a provider's would.
 A step's ``input_tokens`` is reported as the reply's usage, and a
-callable that takes an argument is passed the text of each message the
-request carried (as ``Clock.next`` takes it).
+callable that takes an argument is passed each part the request
+carried as ``(role, text)``, the role ``system``, ``user``,
+``assistant`` or ``tool`` (as ``Clock.next`` takes it).
 """
 
 from __future__ import annotations
@@ -58,7 +59,7 @@ class ScriptedProvider(PydanticAIProvider):
     def __init__(self, steps: Iterable[ModelStep] | Callable[..., ModelStep]) -> None:
         if callable(steps):
             takes = bool(inspect.signature(steps).parameters)
-            self._next: Callable[[list[str]], ModelStep] = (
+            self._next: Callable[[list[tuple[str, str]]], ModelStep] = (
                 steps if takes else lambda sent: steps()
             )
         else:
@@ -75,7 +76,7 @@ class ScriptedProvider(PydanticAIProvider):
         self, messages: list[pai.ModelMessage], info: AgentInfo
     ) -> AsyncIterator[Any]:
         self.seen.append(list(messages))
-        step = self._next(_texts(messages))
+        step = self._next(_sent(messages))
         self._reported = step.input_tokens
         if step.fail == "provider":
             raise ModelHTTPError(
@@ -113,14 +114,26 @@ class ScriptedProvider(PydanticAIProvider):
             yield event
 
 
-def _texts(messages: Sequence[pai.ModelMessage]) -> list[str]:
-    """The text of each part a request carried, in order."""
+def _role(part: Any) -> str:
+    if isinstance(part, pai.SystemPromptPart):
+        return "system"
+    if isinstance(part, pai.ToolReturnPart):
+        return "tool"
+    if isinstance(part, (pai.UserPromptPart, pai.RetryPromptPart)):
+        return "user"
+    return "assistant"
+
+
+def _sent(messages: Sequence[pai.ModelMessage]) -> list[tuple[str, str]]:
+    """Each part a request carried, in order, as the conformance clock
+    takes it: its role (``system``, ``user``, ``assistant`` or
+    ``tool``) and its text."""
     out = []
     for message in messages:
         for part in message.parts:
             content = getattr(part, "content", None)
             if isinstance(content, str) and content:
-                out.append(content)
+                out.append((_role(part), content))
             elif content is not None and not isinstance(content, str):
-                out.append(str(content))
+                out.append((_role(part), str(content)))
     return out
