@@ -527,6 +527,51 @@ def test_a_stop_kills_a_forked_call_an_earlier_round_left_running():
         store.close()
 
 
+def test_a_cancel_before_a_turn_starts_leaves_an_earlier_turns_call_running():
+    """A call an earlier turn left running (detached) is that turn's, so
+    the next turn, cancelled before it has started, stops none of it."""
+    from nontainer.conformance.corpus import calls
+
+    ready = _Ready()
+    store, ws, toolset = _forked(
+        {"ready": ready}, detach=0.05, inbox=lambda ws: ws.inbox()
+    )
+    inbox = toolset.inbox
+    forever = "ready.now()\nwhile True:\n    pass\n"
+    session = agent(calls("run_python", code=forever), says("it runs on")).session(
+        ws, toolset=toolset, inbox=inbox
+    )
+
+    def interject():
+        assert ready.event.wait(20), "the call never got under way"
+        inbox.put("while that runs: hello")
+
+    async def go():
+        async for event in session.stream("loop"):
+            if isinstance(event, ToolStarted):
+                threading.Thread(target=interject, daemon=True).start()
+        first = session.last
+        stream = session.stream("again")
+        waiting = asyncio.ensure_future(stream.wait())
+        await asyncio.sleep(0)  # the task exists, and may not have run yet
+        assert session.cancel() is True
+        return first, await waiting
+
+    try:
+        first, second = asyncio.run(go())
+        assert first.status == "completed" and second.status == "cancelled"
+        (call,) = toolset.call_table.calls()
+        # given time to end, had anything stopped it
+        call = toolset.call_table.wait(call.id, timeout=1.0)
+        assert call.state == "running"  # the first turn's, still at work
+    finally:
+        for call in toolset.call_table.calls():
+            toolset.call_table.kill(call.id)
+            toolset.call_table.wait(call.id, timeout=10)
+        ws.close()
+        store.close()
+
+
 class _Blocks:
     """A host object whose call blocks in the host, where a stop can't
     reach it (a sandboxed ``time.sleep`` ends on a stop)."""

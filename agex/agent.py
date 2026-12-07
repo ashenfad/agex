@@ -802,12 +802,13 @@ class Session:
         (``ws.runtime.interrupt()``): its code stops at its next loop
         iteration or function call, or at once on dud, though a single
         long blocking call still runs out, and the helpers its
-        agent-defined tasks have running are cancelled. A toolset that
-        runs calls on forks (``Toolset(calls="fork")``) has each call the
-        turn started that still runs killed through its call table, so
-        the call lands nothing, and the helpers of the code on its fork
-        are cancelled too. The turn ends once the calls it stopped have.
-        Safe to call from any thread.
+        agent-defined tasks have running are cancelled. With a toolset
+        that runs calls on forks (``Toolset(calls="fork")``), each call
+        the turn started that still runs is killed through the toolset's
+        call table instead, which interrupts it, and a call on a fork
+        then lands nothing; the helpers of the code on its fork are
+        cancelled too. Calls an earlier turn left running go on. The turn
+        ends once the calls it stopped have. Safe to call from any thread.
 
         ``reason`` is why, in the closing note and the outcome's message
         (:data:`STOPPED` when none is given): the next turn's model
@@ -923,7 +924,6 @@ class Session:
             ),
         )
         self._turn_started = started
-        self._worker = None
         self._live = True
         # the turn runs as a task of its own, so this is the turn's alone
         _TURN_LOOP.set(asyncio.get_running_loop())
@@ -1222,64 +1222,73 @@ class Session:
 
     # -- stopping the turn's calls --------------------------------------------------
 
-    def _forked_calls(self) -> list[Call]:
-        """The calls on forks the running turn started that still run:
-        the one it waits on, and any that came back early (detached) and
-        ran on. Calls an earlier turn left running go on."""
+    def _turn_calls(self) -> list[Call]:
+        """With a toolset that runs calls on forks, the calls the running
+        turn started that still run: the one it waits on, any that came
+        back early (detached) and ran on, and one run in place there (a
+        ws-git command, a wait on a delegate). Calls an earlier turn left
+        running go on. None with a toolset that runs calls in place."""
         since = self._turn_started
-        if since is None:
+        if not self._forking or since is None:
             return []
         try:
             calls = self.toolset.call_table.calls()
         except Exception:  # noqa: BLE001 - a table that can't be read stops nothing
             _logger.warning("the call table could not be read", exc_info=True)
             return []
-        return [
-            c for c in calls if c.running and c.fork is not None and c.started >= since
-        ]
+        return [c for c in calls if c.running and c.started >= since]
 
     def _stop_calls(self) -> list[Call]:
-        """Stop what the turn's tool calls have going; the calls on forks
-        it killed. Code running in the workspace is interrupted
-        (``ws.runtime.interrupt()``), each call on a fork the turn started
-        that still runs is killed through the toolset's call table, so it
-        lands nothing, and the helpers the agent-defined tasks of either
-        run, which aren't that code, are cancelled: a forked call's run
-        on its fork, a world with an ``agex`` of its own. Safe from any
-        thread."""
+        """Stop what the turn's tool calls have going; the calls killed.
+
+        With a toolset that runs calls in place, the code running in the
+        workspace is interrupted (``ws.runtime.interrupt()``). With one
+        that runs calls on forks, each call the turn started that still
+        runs is killed through the toolset's call table instead, which
+        interrupts it, and a call on a fork then lands nothing. The
+        workspace's runtime is left alone there: every forked call's
+        runtime is linked to it, so interrupting it would stop the calls
+        an earlier turn left running too. Either way the helpers the
+        agent-defined tasks of that code run, which aren't that code,
+        are cancelled, those of the code on the forks included. Safe
+        from any thread."""
         from .code_tasks import cancel_tasks
 
-        forked = self._forked_calls()
-        for call in forked:
+        if not self._forking:
+            self.ws.runtime.interrupt()
+            cancel_tasks(self.ws)
+            return []
+        calls = self._turn_calls()
+        for call in calls:
             try:
                 self.toolset.call_table.kill(call.id)
             except Exception:  # noqa: BLE001 - the rest still stop
                 _logger.warning("call %s could not be stopped", call.id, exc_info=True)
-        self.ws.runtime.interrupt()
         # After the kills: a call a cancelled helper lets go of must find
         # itself killed when it ends, or its change lands.
-        cancel_tasks(self.ws, forks=[c.fork for c in forked if c.fork is not None])
-        return forked
+        cancel_tasks(self.ws, forks=[c.fork for c in calls if c.fork is not None])
+        return calls
 
     def _end_calls(self, worker: _Worker | None) -> None:
         """Stop what a stopped turn's tool calls have going, and wait for
         them to end, stopping them again until they do: the call the turn
         was cut off in (``worker``), code holding the workspace, and every
-        call on a fork the turn started. Ending the turn needs the
-        workspace, a call that had not reached its sandbox when the stop
-        came would otherwise run to its end, and a forked call left
-        running would land its change after the turn ended."""
+        call the turn started that the toolset's call table kills. Ending
+        the turn needs the workspace, a call that had not reached its
+        sandbox (or the call table) when the stop came would otherwise
+        run to its end, and a forked call left running would land its
+        change after the turn ended."""
         while True:
-            forked = self._stop_calls()
+            killed = self._stop_calls()
             if worker is not None and not worker.settle(_STOP_EVERY):
                 continue
             if not self.ws.lock.acquire(timeout=_STOP_EVERY):
                 continue
             self.ws.lock.release()
-            if not forked:
+            if not killed:
                 return
             try:
-                self.toolset.call_table.wait(forked[0].id, timeout=_STOP_EVERY)
+                self.toolset.call_table.wait(killed[0].id, timeout=_STOP_EVERY)
             except KeyError:
                 pass  # no longer kept: it ended
 
@@ -1354,6 +1363,10 @@ class RunStream:
             session._bind(loop)
             session._cancel_requested = False
             session._cancel_reason = None
+            # until the turn has started, none of the calls running are
+            # its own: a cancel before then stops no earlier turn's
+            session._turn_started = None
+            session._worker = None
             task = loop.create_task(
                 session._run(
                     self._prompt,
