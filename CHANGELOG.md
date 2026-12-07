@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
-## Unreleased
+## [0.15.0] - 2026-12-06
 
 ### Changed
 - **Notes reach the model in a user message after the round's tool results**, not inside one, where Claude can dismiss a person's words as a prompt injection; a note's images go on that message for a model that takes them, and a woken turn opens with them.
