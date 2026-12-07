@@ -111,7 +111,7 @@ def test_an_embedders_toolset_delivers_through_the_sessions_it_is_given(ws):
 
     a = agent(says("ok"))
     loop = asyncio.new_event_loop()
-    helper = Sessions(ws, Runner(a, ws), loop=loop)
+    helper = Sessions(ws, Runner(a, ws), loop=loop, inbox=ws.inbox())
     try:
         session = a.session(ws, toolset=Toolset(ws), sessions=helper)
         assert session.sessions is helper

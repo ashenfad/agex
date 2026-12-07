@@ -406,9 +406,11 @@ same agent by `agex.delegation.Runner`:
   next tool result, and one that lands between turns waits for the next turn,
   or for `wake()`, a turn that opens with what is waiting.
 - **`close()` waits for the delegates** the session started. A stop of
-  the parent's turn doesn't stop them: they are sessions of their own,
-  and an embedder that wants them stopped cancels them through
-  `session.sessions` (the studio stops those its turn started).
+  the parent's turn stops the delegates that turn asked, as it stops
+  the turn's calls: their runs are rows in the call table, and a turn
+  that ends cancelled closes its scope there. Each one's asker is told
+  in a note that it stopped before it answered. Delegates an earlier
+  turn asked go on.
 
 nontainer owns the helper (`Sessions`), the branches and the answers;
 agex supplies only the runner. Its public contract is nontainer's

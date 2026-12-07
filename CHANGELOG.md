@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## Unreleased
+
+### Changed
+- **Breaking: a stop of a turn stops the delegates it asked**, as nontainer 0.21 stops a turn's calls; each one's asker is told in a note that it stopped before it answered, and delegates an earlier turn asked go on.
+- **Breaking: an embedder's own `Sessions` helper needs `inbox=`**, and a delegate's answer reaches the session only as a note in it; `Sessions.wait`, `take` and `outstanding` are gone (wait on `session.inbox`).
+- **Requires nontainer 0.21.1+.**
+
 ## [0.16.0] - 2026-12-06
 
 ### Added

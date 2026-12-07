@@ -3,6 +3,7 @@ delegate is an agex session of the same agent on a fork of its world
 (``agex.delegation.Runner``)."""
 
 import asyncio
+import threading
 import time
 
 import pytest
@@ -147,13 +148,14 @@ def test_an_answer_that_lands_between_turns_wakes_the_next(store):
     chat = agent.session(ws, sessions=True)
     try:
         chat.say("LEAD have it noted")
-        assert chat.sessions.wait(timeout=10) == ["lead.scout"]
+        [note] = chat.inbox.wait(timeout=10)
+        assert note.answer is not None and note.answer.branch == "lead.scout"
         outcome = chat.wake()
         assert outcome.text == "the scout noted it"
         opening = chat.runs[-1].messages[0].text
         assert "noted" in opening and "scout" in opening
         # delivered once: nothing is left waiting
-        assert chat.sessions.outstanding() == []
+        assert chat.inbox.pending() == [] and chat.inbox.delivered() == []
     finally:
         chat.close()
         ws.close()
@@ -204,7 +206,7 @@ def test_cancelling_a_delegate_stops_its_turn(store):
             time.sleep(0.01)
         time.sleep(0.2)  # into the scout's run_python call
         job = chat.sessions.cancel("lead.scout")
-        assert job.status == "cancelled"
+        assert job.status == "killed"
     finally:
         chat.close()  # waits for the scout's run to wind down
         ws.close()
@@ -214,6 +216,56 @@ def test_cancelling_a_delegate_stops_its_turn(store):
         assert run.status == "cancelled"
     finally:
         scout.close()
+
+
+def test_cancelling_the_parents_turn_stops_the_delegate_it_asked(store):
+    """A delegate's run is a call of the turn that asked: a stop of that
+    turn stops it, and the parent is told in a note."""
+    agent = routed(
+        LEAD=[
+            ask("scout", "SCOUT take your time"),
+            ModelStep(
+                tool_calls=(
+                    ToolCall(
+                        name="run_python", args={"code": "import time; time.sleep(5)"}
+                    ),
+                )
+            ),
+            says("unreachable"),
+        ],
+        SCOUT=[
+            ModelStep(
+                tool_calls=(
+                    ToolCall(
+                        name="run_python", args={"code": "import time; time.sleep(5)"}
+                    ),
+                )
+            ),
+            says("unreachable"),
+        ],
+    )
+    ws = store.open("lead")
+    chat = agent.session(ws, sessions=True)
+    said = {}
+    turn = threading.Thread(
+        target=lambda: said.update(outcome=chat.say("LEAD start it")), daemon=True
+    )
+    try:
+        turn.start()
+        until = time.monotonic() + 10
+        while not store.exists("lead.scout") and time.monotonic() < until:
+            time.sleep(0.01)
+        time.sleep(0.3)  # both into their run_python calls
+        assert chat.cancel()
+        turn.join(10)
+        assert said["outcome"].status == "cancelled"
+        [note] = chat.inbox.wait(timeout=10)
+        assert "stopped before it answered" in note.text
+        [job] = chat.sessions.list()
+        assert job.status == "killed"
+    finally:
+        chat.close()  # waits for the scout's run to wind down
+        ws.close()
 
 
 def test_a_session_made_outside_a_loop_delegates_on_its_turns_loop(store):
