@@ -722,10 +722,17 @@ def test_a_cancelled_helpers_store_closes_once_it_has_ended(store, monkeypatch):
             closed.append(time.monotonic())
             super().close()
 
+    class Blocks:
+        """A host object whose call blocks in the host, where a stop
+        can't reach it (a sandboxed ``time.sleep`` ends on a stop)."""
+
+        def sleep(self, seconds: float) -> None:
+            time.sleep(seconds)
+
     monkeypatch.setattr(tasks_mod, "Store", Recorded)
-    blocking = "import time\ntime.sleep(3)\ntask.success([])"
+    blocking = "blocks.sleep(3)\ntask.success([])"
     agent = routed(LEAD=[runs(CORNERS), says("never said")], HELPER=[runs(blocking)])
-    ws = world(store, agent, scratch=True)
+    ws = world(store, agent, scratch=True, objects={"blocks": Blocks()})
     chat = agent.session(ws)
 
     ended = []
