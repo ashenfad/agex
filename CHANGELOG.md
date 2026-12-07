@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
-## Unreleased
+## [0.17.0] - 2026-12-07
 
 ### Changed
 - **Breaking: a stop of a turn stops the delegates it asked**, as nontainer 0.21 stops a turn's calls; each one's asker is told in a note that it stopped before it answered, and delegates an earlier turn asked go on.
