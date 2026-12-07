@@ -110,6 +110,10 @@ print(chat.last.status)
 Every blocking call has an async twin (`asay`, `aresume`, `awake`), for
 code already on an event loop.
 
+**Images.** `say`, `asay` and `stream` take `images=`, a list of
+`agex.record.Image`, sent with the prompt to a model that takes images
+(a toolset with `vision=True`). One that takes none gets the text alone.
+
 ## A task
 
 A task is a function whose signature is the contract and whose

@@ -79,6 +79,38 @@ def test_a_woken_turn_opens_with_the_notes_images(ws):
     ] == [PNG]
 
 
+def _png_part() -> Image:
+    return Image(data=base64.b64encode(PNG).decode(), media_type="image/png")
+
+
+def test_a_prompts_images_go_on_its_message_for_a_model_that_takes_them(ws):
+    """An embedder opening a turn on text that names images (a report a
+    detached call returned with its captures) sends them with it."""
+    session = agent(says("seen it")).session(ws, toolset=Toolset(ws, vision=True))
+    assert session.say("here is the capture", images=[_png_part()]).text == "seen it"
+    opening = session.runs[0].messages[0]
+    assert opening.role == "user" and opening.text == "here is the capture"
+    assert [p for p in opening.parts if isinstance(p, Image)] == [_png_part()]
+    sent = session.agent.provider.seen[-1][-1].parts[-1]
+    assert isinstance(sent, pai.UserPromptPart)
+    text, binary = sent.content
+    assert text == "here is the capture" and binary.data == PNG
+
+
+def test_a_model_without_vision_is_sent_a_prompt_without_its_images(ws):
+    session = agent(says("ok")).session(ws)
+    session.say("look", images=[_png_part()])
+    opening = session.runs[0].messages[0]
+    assert opening.text == "look"
+    assert not any(isinstance(p, Image) for p in opening.parts)
+
+
+def test_images_go_with_a_prompt_only(ws):
+    session = agent(says("ok")).session(ws, toolset=Toolset(ws, vision=True))
+    with pytest.raises(ValueError, match="images go with a prompt"):
+        session.stream(wake=True, images=[_png_part()])
+
+
 def test_notes_of_one_round_go_out_in_one_message(ws):
     from dataclasses import replace
 

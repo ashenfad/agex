@@ -725,13 +725,15 @@ class Session:
 
     # -- the front doors ------------------------------------------------------------
 
-    def say(self, prompt: str) -> Outcome:
-        """Run one turn; its outcome. From a coroutine, ``await asay``."""
-        return _block(self.asay(prompt), "session.asay")
+    def say(self, prompt: str, *, images: Sequence[Image] = ()) -> Outcome:
+        """Run one turn on ``prompt``, with ``images`` beside it; its
+        outcome. From a coroutine, ``await asay``."""
+        return _block(self.asay(prompt, images=images), "session.asay")
 
-    async def asay(self, prompt: str) -> Outcome:
-        """Run one turn; its outcome."""
-        return await self.stream(prompt).wait()
+    async def asay(self, prompt: str, *, images: Sequence[Image] = ()) -> Outcome:
+        """Run one turn on ``prompt``, with ``images`` beside it; its
+        outcome."""
+        return await self.stream(prompt, images=images).wait()
 
     def resume(self) -> Outcome:
         """Continue the last turn in place, which an interruption cut
@@ -782,15 +784,27 @@ class Session:
         return await self.stream(wake=True).wait()
 
     def stream(
-        self, prompt: str | None = None, *, resume: bool = False, wake: bool = False
+        self,
+        prompt: str | None = None,
+        *,
+        images: Sequence[Image] = (),
+        resume: bool = False,
+        wake: bool = False,
     ) -> RunStream:
         """Start a turn when first iterated (or waited on), and hand back
         its events as they happen: a new turn on ``prompt``, with
         ``resume`` the last turn continued in place, or with ``wake`` a
-        woken turn. When it ends, ``last`` holds the outcome."""
+        woken turn. When it ends, ``last`` holds the outcome.
+
+        ``images`` go on the prompt's message, after its text, for a
+        model that takes images (the toolset's ``vision``). One that
+        takes none is sent the text alone, so a prompt that names its
+        images should say so for it."""
         if (prompt is not None) + resume + wake != 1:
             raise ValueError("a turn takes a prompt, resumes the last one, or is woken")
-        return RunStream(self, prompt, resume=resume, wake=wake)
+        if images and prompt is None:
+            raise ValueError("images go with a prompt")
+        return RunStream(self, prompt, images=tuple(images), resume=resume, wake=wake)
 
     def cancel(self, reason: str | None = None) -> bool:
         """Stop the turn that is running; whether one was.
@@ -862,6 +876,7 @@ class Session:
         prompt: str | None,
         emit: Callable[[TurnEvent], None],
         *,
+        images: tuple[Image, ...] = (),
         resume: bool = False,
         wake: bool = False,
     ) -> Outcome:
@@ -885,11 +900,16 @@ class Session:
             started = time.time()
             # a woken turn's message is what is waiting, read once the
             # turn is open
+            seen = images if self.toolset.vision else ()
             messages = (
                 []
                 if wake
                 else [
-                    Message(id=new_id(), role="user", parts=(Text(text=prompt or ""),))
+                    Message(
+                        id=new_id(),
+                        role="user",
+                        parts=(Text(text=prompt or ""), *seen),
+                    )
                 ]
             )
             summaries = None
@@ -1346,11 +1366,13 @@ class RunStream:
         session: Session,
         prompt: str | None,
         *,
+        images: tuple[Image, ...] = (),
         resume: bool = False,
         wake: bool = False,
     ) -> None:
         self._session = session
         self._prompt = prompt
+        self._images = images
         self._resume = resume
         self._wake = wake
         self._queue: asyncio.Queue[Any] = asyncio.Queue()
@@ -1371,6 +1393,7 @@ class RunStream:
                 session._run(
                     self._prompt,
                     self._queue.put_nowait,
+                    images=self._images,
                     resume=self._resume,
                     wake=self._wake,
                 )
