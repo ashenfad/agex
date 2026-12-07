@@ -48,7 +48,9 @@ async def test_follow_up_to_running_delegate(carry):
             )
             assert answer.status == "answered"
             assert "the date is Friday" in answer.text
-            assert ("first answer" in answer.text) is carry
+            # each run answers on its own: a carried ask's run doesn't
+            # fold in the answer of the run before it
+            assert "first answer" not in answer.text
             [job] = parent.sessions.list()
             [ask] = job.asks
             assert ask.state == ("carried" if carry else "read")
@@ -59,7 +61,10 @@ async def test_follow_up_to_running_delegate(carry):
                 assert len(agent.session(child).runs) == (2 if carry else 1)
             assert len(received) == 2
             assert not store.inbox(job.name).pending()
-            assert not parent.inbox.pending()  # wait=True collected the answer
+            # wait=True collected the answer it returned; the first run's,
+            # when the ask was carried past it, is a note of its own
+            pending = [str(n.answer) for n in parent.inbox.pending()]
+            assert pending == (["first answer"] if carry else [])
         finally:
             await parent.aclose()
 
@@ -70,13 +75,13 @@ def test_prebuilt_helper_inbox_and_disk_restart(tmp_path):
 
     def open_helper(store, ws):
         return Sessions(
-            ws, ReplyRunner(), ledger=store.ledger(ws.session), inbox=ws.inbox()
+            ws, ReplyRunner(), calls=store.calls(ws.session), inbox=ws.inbox()
         )
 
     with Store(path) as store, store.open("lead") as ws:
         with open_helper(store, ws) as helper:
             helper.ask("go", name="child")
-            assert helper.wait(timeout=5)
+            assert helper.inbox.wait(timeout=5)
     with Store(path) as store, store.open("lead") as ws:
         with open_helper(store, ws) as helper:
             session = agent.session(ws, sessions=helper)
@@ -84,7 +89,7 @@ def test_prebuilt_helper_inbox_and_disk_restart(tmp_path):
             assert session.wake().status == "completed"
             assert "the saved answer" in session.runs[-1].messages[0].text
             assert not session.inbox.pending()
-            assert not helper.outstanding()
+            assert [job.status for job in helper.list()] == ["answered"]
 
 
 def test_prebuilt_private_inbox_is_adopted():
@@ -128,9 +133,10 @@ print(number())"""
             [job] = parent.sessions.list()
             assert len(helper_requests) == 1
             assert job.asks[0].state == "carried"
+            # the follow-up started a run of its own, which declines it:
+            # the typed call it came for has returned (41, read above)
             answer = parent.sessions.result(job.name)
             assert answer.status == "declined"
-            assert "returned 41" in answer.text
             assert follow_up in answer.text
         finally:
             parent.close()
@@ -183,19 +189,23 @@ async def test_cancel_keeps_unheard_answer_for_parent():
             await parent.asay("start")
             helper = parent.sessions
             await helper.aask("initial question", name="scout")
-            assert await helper.await_ready(timeout=5)
+            assert await asyncio.to_thread(parent.inbox.wait, 5)
             await helper.aask("investigate further", resume="scout")
             await asyncio.wait_for(started.wait(), timeout=5)
             stopped = helper.cancel("scout")
-            assert stopped.answer_kept
-            assert stopped.asks[-1].state == "unanswered"
+            assert stopped.status == "killed"
+            # the stopped run tells of itself in a note once it has ended
+            until = asyncio.get_running_loop().time() + 5
+            while len(parent.inbox.pending()) < 2:
+                assert asyncio.get_running_loop().time() < until
+                await asyncio.sleep(0.02)
             assert (
                 await asyncio.wait_for(parent.awake(), timeout=5)
             ).status == "completed"
             opening = parent.runs[-1].messages[0].text
             assert opening.count("original finding") == 1
-            assert "investigate further" in opening
-            assert not helper.outstanding()
+            assert "stopped before it answered" in opening
+            assert not parent.inbox.pending() and not parent.inbox.delivered()
         finally:
             go.set()
             await parent.aclose()

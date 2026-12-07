@@ -178,13 +178,13 @@ def test_a_delegates_note_carries_its_answer_on_the_event(ws):
         "scout answered",
         kind="mechanism",
         label="delegate scout",
-        job="scout",
+        call="t1",
         answer=answer,
     )
     outcome = session.say("write a")
     (delivered,) = [e for e in outcome.events if isinstance(e, Delivered)]
     (note,) = delivered.notes
-    assert (note.job, note.answer) == ("scout", answer)
+    assert (note.call, note.answer) == ("t1", answer)
 
 
 def test_a_failed_tool_call_is_a_result_the_model_reads(ws):

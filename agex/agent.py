@@ -41,7 +41,7 @@ from nontainer.adapters.render import toolkit_instructions
 from nontainer.adapters.tools import Tool, ToolOutput, Toolset
 from nontainer.compaction import Policy
 from nontainer.inbox import Inbox, Note, note_images
-from nontainer.sessions import Sessions, answer_notes
+from nontainer.sessions import Sessions
 from nontainer.turns import (
     Delivered,
     DeliveredNote,
@@ -931,18 +931,9 @@ class Session:
         # the call running now, whose result is cut_off if the turn ends
         cutting: ToolCall | None = None
         in_request = False
-        helper = self.sessions
-        turn = self.ws.turn(
-            run_id,
-            resume=resume,
-            inbox=self.inbox,
-            harness=HARNESS,
-            sources=(
-                [lambda inbox: answer_notes(helper, inbox)]
-                if helper is not None
-                else []
-            ),
-        )
+        # a delegate's answer is put in the session's inbox as it lands, so
+        # the turn delivers it with the rest
+        turn = self.ws.turn(run_id, resume=resume, inbox=self.inbox, harness=HARNESS)
         self._turn_started = started
         self._live = True
         # the turn runs as a task of its own, so this is the turn's alone
@@ -1246,8 +1237,13 @@ class Session:
         """With a toolset that runs calls on forks, the calls the running
         turn started that still run: the one it waits on, any that came
         back early (detached) and ran on, and one run in place there (a
-        ws-git command, a wait on a delegate). Calls an earlier turn left
-        running go on. None with a toolset that runs calls in place."""
+        ws-git command). Calls an earlier turn left running go on. None
+        with a toolset that runs calls in place.
+
+        A delegate's run is a row too, but not one of these: it works on
+        a branch of its own, so the turn's end need not wait for it, and
+        the turn's end stops it (a turn that ends cancelled closes its
+        scope in the call table)."""
         since = self._turn_started
         if not self._forking or since is None:
             return []
@@ -1256,7 +1252,9 @@ class Session:
         except Exception:  # noqa: BLE001 - a table that can't be read stops nothing
             _logger.warning("the call table could not be read", exc_info=True)
             return []
-        return [c for c in calls if c.running and c.started >= since]
+        return [
+            c for c in calls if c.running and c.started >= since and c.child is None
+        ]
 
     def _stop_calls(self) -> list[Call]:
         """Stop what the turn's tool calls have going; the calls killed.

@@ -503,8 +503,8 @@ def test_the_callers_script_lands_in_one_commit_and_its_model_gets_no_note(store
         assert lead.ws.files.read("/workspace/notes.md") == b"mine"
         [run] = lead.chat.runs
         assert all("delegate" not in str(m) for m in run.messages)
-        assert lead.chat.sessions.take() == []
-        assert lead.chat.sessions.outstanding() == []
+        # the call collected the answer: no note of it is left either
+        assert lead.chat.inbox.pending() == [] and lead.chat.inbox.delivered() == []
 
 
 # -- scratch worlds ------------------------------------------------------------------

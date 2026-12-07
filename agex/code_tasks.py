@@ -597,12 +597,13 @@ class AgentTasks:
     @staticmethod
     def _collect(helper: Sessions, name: str, run: TaskRun) -> None:
         """Wait for job ``name`` to land, and collect its answer: what
-        the task said is in ``run.reply``, and the answer, read, is never
-        handed to the caller's model as a note."""
+        the task said is in ``run.reply``, and the answer's note is taken
+        back (``Sessions.collect``), so the caller's model never reads
+        it."""
         run.done.wait()
         while True:
             try:
-                helper.result(name)
+                helper.collect(name)
                 return
             except JobRunning:
                 time.sleep(_LANDING)  # the run is over; its answer is landing
