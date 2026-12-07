@@ -693,6 +693,99 @@ def test_a_cancel_stops_the_helpers_the_turns_code_is_waiting_on(store, scratch)
         ws.close()
 
 
+class Beat:
+    """A host object a helper's code ticks as it works."""
+
+    def __init__(self):
+        self.count = 0
+
+    def tick(self) -> None:
+        self.count += 1
+
+
+BEATING = """\
+    import time
+    for i in range(6000):
+        beat.tick()
+        time.sleep(0.01)
+    task.success([])
+"""
+
+
+def test_a_stop_ends_a_forked_call_waiting_on_a_helper(store):
+    """A toolset that runs calls on forks runs the code that calls the
+    task on a world of its own, with an ``agex`` of its own. A stop
+    cancels that world's helpers too, so the helper stops working rather
+    than spend its minute, and the call ends, landing nothing, before
+    the turn does."""
+    import threading
+    import time
+
+    from nontainer.adapters.tools import Toolset
+    from nontainer.turns import ToolStarted
+
+    beat = Beat()
+    agent = routed(LEAD=[runs(CORNERS), says("never said")], HELPER=[runs(BEATING)])
+    ws = world(store, agent, tick_limit=None, timeout=120, objects={"beat": beat})
+    toolset = Toolset(ws, calls="fork")
+    chat = agent.session(ws, toolset=toolset)
+
+    async def go():
+        async for event in chat.stream("LEAD go"):
+            if isinstance(event, ToolStarted):
+                threading.Timer(1.5, chat.cancel).start()
+        # on the loop the helper may run on: asyncio.run's end would
+        # cancel it, stopped or not
+        await asyncio.sleep(1.0)
+        before = beat.count
+        await asyncio.sleep(0.5)
+        return chat.last, beat.count - before
+
+    started = time.monotonic()
+    try:
+        outcome, ticked = asyncio.run(go())
+        assert outcome.status == "cancelled"
+        assert time.monotonic() - started < 30  # not the helper's minute
+        assert beat.count > 0, "the helper never got to work"
+        assert ticked == 0, "the helper worked on after the stop"
+        (call,) = toolset.call_table.calls()
+        assert call.state == "killed"  # and had ended when the turn did
+    finally:
+        ws.close()
+
+
+def test_cancel_tasks_reaches_the_worlds_forked_calls_run_on(store):
+    """``cancel_tasks(ws, forks=)`` stops the helpers of the store's open
+    worlds named in ``forks`` (the scratch sessions forked calls run on),
+    and only those: a world of the same name in another store, or one
+    not named, keeps its own."""
+    from agex.code_tasks import AgentTasks, cancel_tasks
+
+    agent = routed()
+    ws = world(store, agent)
+    fork = store.open("lead.call-abc123")
+    other_store = Store(memory=True)
+    namesake = other_store.open("lead.call-abc123")
+    seen = []
+
+    class Counted(AgentTasks):
+        def cancel(self):
+            seen.append(self._ws)
+            return 1
+
+    held = [Counted(agent, w) for w in (ws, fork, namesake)]
+    try:
+        assert cancel_tasks(ws, forks=["lead.call-abc123"]) == 2
+        assert seen == [ws, fork] or seen == [fork, ws]
+        seen.clear()
+        assert cancel_tasks(ws) == 1 and seen == [ws]
+    finally:
+        del held
+        for w in (ws, fork, namesake):
+            w.close()
+        other_store.close()
+
+
 def test_cancelling_tasks_with_none_running_stops_nothing(store):
     from agex.code_tasks import cancel_tasks
 

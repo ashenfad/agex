@@ -71,6 +71,8 @@ from .record import (
 )
 
 if TYPE_CHECKING:
+    from nontainer.calltable import Call
+
     from .task import Task
 
 __all__ = [
@@ -105,6 +107,11 @@ the work it did, and the model reads that it was cut short."""
 STOPPED = "stopped"
 """Why a turn :meth:`Session.cancel` stopped ended, when the cancel gave
 no reason."""
+
+_STOP_EVERY = 0.25
+"""Seconds between a stopped turn's interrupts of the calls it waits on.
+The first can miss a call that hasn't reached its sandbox yet; a later
+one stops it once it gets there."""
 
 WOKEN = "(You were woken, and nothing new is waiting.)"
 """The message a woken turn opens with when nothing is waiting after all:
@@ -571,6 +578,11 @@ class Session:
         self._cancel_requested = False
         self._cancel_reason: str | None = None
         self._live = False
+        # when the running turn started, which tells its calls in the
+        # toolset's call table from an earlier turn's
+        self._turn_started: float | None = None
+        # the toolset call the turn has on a worker thread now
+        self._worker: _Worker | None = None
 
     def __repr__(self) -> str:
         return f"<Session {self.ws.session!r} of {self.agent!r}>"
@@ -602,9 +614,23 @@ class Session:
             if self._own_toolset is not None
             else Toolset(self.ws, vision=False, sessions=sessions)
         )
-        self._tools: dict[str, Tool] = {t.name: t for t in self.toolset.tools()}
+        own = {t.name: t for t in self.toolset.tools()}
+        self._tools: dict[str, Tool] = dict(own)
         for tool in self._extra_tools:
             self._tools[tool.name] = tool  # one named like a built-in replaces it
+        # A toolset that runs calls on forks holds the workspace only to
+        # start and to land a call, so a stop waits for the call itself:
+        # its own tools run on a worker thread as Tool.acall runs them,
+        # watched (see _Worker). In place, a call holds the workspace
+        # while it runs, and a stop waits for that.
+        self._forking = self.toolset.calls == "fork"
+        self._watched = {
+            name
+            for name, tool in own.items()
+            if self._forking
+            and self._tools[name] is tool
+            and type(tool).acall is Tool.acall
+        }
         self._specs = [ToolSpec.of(t) for t in self._tools.values()]
         # a model that takes no images is never sent one, the summaries
         # compaction asks it for included
@@ -776,8 +802,12 @@ class Session:
         (``ws.runtime.interrupt()``): its code stops at its next loop
         iteration or function call, or at once on dud, though a single
         long blocking call still runs out, and the helpers its
-        agent-defined tasks have running are cancelled. Safe to call from
-        any thread.
+        agent-defined tasks have running are cancelled. A toolset that
+        runs calls on forks (``Toolset(calls="fork")``) has each call the
+        turn started that still runs killed through its call table, so
+        the call lands nothing, and the helpers of the code on its fork
+        are cancelled too. The turn ends once the calls it stopped have.
+        Safe to call from any thread.
 
         ``reason`` is why, in the closing note and the outcome's message
         (:data:`STOPPED` when none is given): the next turn's model
@@ -793,7 +823,7 @@ class Session:
             # (a caller only making sure the turn stops) says nothing new
             self._cancel_reason = reason
         self._cancel_requested = True
-        _interrupt(self.ws)
+        self._stop_calls()
         try:
             here: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
         except RuntimeError:
@@ -892,6 +922,8 @@ class Session:
                 else []
             ),
         )
+        self._turn_started = started
+        self._worker = None
         self._live = True
         # the turn runs as a task of its own, so this is the turn's alone
         _TURN_LOOP.set(asyncio.get_running_loop())
@@ -1097,16 +1129,21 @@ class Session:
         finally:
             self._live = False
             if turn.open:
-                if status == "cancelled" and unended is not None:
-                    # Off the loop: the call may be waiting on it (a host
-                    # object scheduling work here) and could not let go
-                    # of the workspace while the loop waited for it. A
-                    # cancel from outside has been delivered, so awaiting
-                    # here works too, unless the turn is cancelled again.
+                if status == "cancelled" and (unended is not None or self._forking):
+                    # Off the loop: a call may be waiting on it (a host
+                    # object scheduling work here) and could not end
+                    # while the loop waited for it. A cancel from outside
+                    # has been delivered, so awaiting here works too,
+                    # unless the turn is cancelled again. With calls on
+                    # forks, one an earlier round left running (detached)
+                    # is stopped too, whatever the turn was doing.
+                    worker = self._worker if unended is not None else None
                     try:
-                        await asyncio.to_thread(_stop_running_call, self.ws)
+                        await asyncio.to_thread(self._end_calls, worker)
                     except asyncio.CancelledError:
-                        pass  # ending the turn waits for the call itself
+                        # ending the turn waits for a call in place, and
+                        # a killed forked call lands nothing
+                        pass
                 note = message or status
                 if unended is not None and cutting is not None:
                     unended = replace(unended, result=cut_off(note))
@@ -1176,29 +1213,111 @@ class Session:
                 is_error=True,
             )
         try:
+            if call.name in self._watched:
+                worker = self._worker = _Worker()
+                return await asyncio.to_thread(worker.run, tool.call, dict(call.args))
             return await tool.acall(**call.args)
         except Exception as exc:  # noqa: BLE001 - the model reads it
             return ToolOutput(text=f"{type(exc).__name__}: {exc}", is_error=True)
 
+    # -- stopping the turn's calls --------------------------------------------------
 
-def _stop_running_call(ws: Workspace) -> None:
-    """Wait for the tool call a stop cut off to let go of the workspace,
-    interrupting it until it does. Ending the turn needs the workspace,
-    and a call that had not reached its sandbox when the stop came would
-    otherwise run to its end."""
-    while not ws.lock.acquire(timeout=0.25):
-        _interrupt(ws)
-    ws.lock.release()
+    def _forked_calls(self) -> list[Call]:
+        """The calls on forks the running turn started that still run:
+        the one it waits on, and any that came back early (detached) and
+        ran on. Calls an earlier turn left running go on."""
+        since = self._turn_started
+        if since is None:
+            return []
+        try:
+            calls = self.toolset.call_table.calls()
+        except Exception:  # noqa: BLE001 - a table that can't be read stops nothing
+            _logger.warning("the call table could not be read", exc_info=True)
+            return []
+        return [
+            c for c in calls if c.running and c.fork is not None and c.started >= since
+        ]
+
+    def _stop_calls(self) -> list[Call]:
+        """Stop what the turn's tool calls have going; the calls on forks
+        it killed. Code running in the workspace is interrupted
+        (``ws.runtime.interrupt()``), each call on a fork the turn started
+        that still runs is killed through the toolset's call table, so it
+        lands nothing, and the helpers the agent-defined tasks of either
+        run, which aren't that code, are cancelled: a forked call's run
+        on its fork, a world with an ``agex`` of its own. Safe from any
+        thread."""
+        from .code_tasks import cancel_tasks
+
+        forked = self._forked_calls()
+        for call in forked:
+            try:
+                self.toolset.call_table.kill(call.id)
+            except Exception:  # noqa: BLE001 - the rest still stop
+                _logger.warning("call %s could not be stopped", call.id, exc_info=True)
+        self.ws.runtime.interrupt()
+        # After the kills: a call a cancelled helper lets go of must find
+        # itself killed when it ends, or its change lands.
+        cancel_tasks(self.ws, forks=[c.fork for c in forked if c.fork is not None])
+        return forked
+
+    def _end_calls(self, worker: _Worker | None) -> None:
+        """Stop what a stopped turn's tool calls have going, and wait for
+        them to end, stopping them again until they do: the call the turn
+        was cut off in (``worker``), code holding the workspace, and every
+        call on a fork the turn started. Ending the turn needs the
+        workspace, a call that had not reached its sandbox when the stop
+        came would otherwise run to its end, and a forked call left
+        running would land its change after the turn ended."""
+        while True:
+            forked = self._stop_calls()
+            if worker is not None and not worker.settle(_STOP_EVERY):
+                continue
+            if not self.ws.lock.acquire(timeout=_STOP_EVERY):
+                continue
+            self.ws.lock.release()
+            if not forked:
+                return
+            try:
+                self.toolset.call_table.wait(forked[0].id, timeout=_STOP_EVERY)
+            except KeyError:
+                pass  # no longer kept: it ended
 
 
-def _interrupt(ws: Workspace) -> None:
-    """Stop what ``ws``'s running call has going: its code
-    (``ws.runtime.interrupt()``) and the helpers its agent-defined tasks
-    run, which aren't that code."""
-    from .code_tasks import cancel_tasks
+class _Worker:
+    """A toolset call on its worker thread, as a stop sees it: not yet
+    started there, running, or returned. A stop waits for a call that
+    started, and keeps one that hasn't from starting."""
 
-    ws.runtime.interrupt()
-    cancel_tasks(ws)
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._started = False
+        self._abandoned = False
+        self._returned = threading.Event()
+
+    def run(
+        self, call: Callable[..., ToolOutput], arguments: dict[str, Any]
+    ) -> ToolOutput:
+        """``call(**arguments)``, on the worker thread, unless the turn
+        stopped waiting for it before it started."""
+        with self._lock:
+            if self._abandoned:
+                return ToolOutput(text=f"not run: {STOPPED}", is_error=True)
+            self._started = True
+        try:
+            return call(**arguments)
+        finally:
+            self._returned.set()
+
+    def settle(self, timeout: float) -> bool:
+        """Whether the call is done with its thread within ``timeout``
+        seconds: it has returned, or it had not started and now never
+        will."""
+        with self._lock:
+            if not self._started:
+                self._abandoned = True
+                return True
+        return self._returned.wait(timeout)
 
 
 _END: Any = object()

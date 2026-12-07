@@ -114,7 +114,9 @@ with how the run ended.
 - **Endings:**
   - `completed`;
   - `cancelled`: `cancel(reason)` stops the turn and interrupts the
-    code running in the workspace;
+    code running in the workspace; with a toolset that runs calls on
+    forks, it kills the calls the turn started through the toolset's
+    call table, so they land nothing, and the turn ends once they have;
   - `failed`: an error, or `max_steps`;
   - `interrupted`: a provider error worth retrying, which `resume`
     continues in place, and `abandon(reason)` ends.
@@ -326,7 +328,8 @@ calling world's `Sessions` (found by `Sessions.of(ws)`):
 - **A scratch world is the opt-out** (`agent_tasks(agent,
   scratch=True)`), and the fallback for a world with no `Sessions`
   open.
-- **A cancel of the caller's turn stops its helpers** (`cancel_tasks`).
+- **A cancel of the caller's turn stops its helpers** (`cancel_tasks`),
+  those of the code on the forks its calls run on too (`forks=`).
 - **Fan-out is bounded:** `.map` runs at most `max_parallel` at once (4
   by default).
 

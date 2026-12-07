@@ -38,10 +38,11 @@ helpers don't make helpers. A task can narrow that: ``objects=`` names
 the caller's host objects its helper may use (``objects=()`` none).
 
 A cancel of the caller's turn (``Session.cancel``, or
-:func:`cancel_tasks` for a world) stops the helpers it has running, and
-the calls they ran for fail, cancelled. Inputs and the value are values on every
-rung (data, records, enums, bytes, tables and arrays); a live type is
-refused where the task is defined.
+:func:`cancel_tasks` for a world and the forks its calls run on) stops
+the helpers it has running, and the calls they ran for fail, cancelled.
+Inputs and the value are values on every rung (data, records, enums,
+bytes, tables and arrays); a live type is refused where the task is
+defined.
 """
 
 from __future__ import annotations
@@ -52,7 +53,7 @@ import itertools
 import threading
 import time
 import weakref
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from dataclasses import replace
 from typing import Any
@@ -123,13 +124,33 @@ _OPEN_LOCK = threading.Lock()
 any thread while worlds open, and add to it, on others."""
 
 
-def cancel_tasks(ws: Workspace) -> int:
+def cancel_tasks(ws: Workspace, *, forks: Iterable[str] = ()) -> int:
     """Stop the helpers ``ws``'s code has running (its ``agex``'s
-    :meth:`AgentTasks.cancel`); how many were running. ``Session.cancel``
-    calls it for its world."""
+    :meth:`AgentTasks.cancel`); how many were running.
+
+    ``forks`` names sessions of ``ws``'s store whose code's helpers stop
+    too: the scratch sessions a toolset's forked calls run on
+    (``Toolset(calls="fork")``, each running call's
+    :attr:`nontainer.calltable.Call.fork`). Each is a world of its own
+    with an ``agex`` of its own, and the embedder never holds its
+    workspace. ``Session.cancel`` calls it for its world and the forks
+    its turn's calls run on."""
+    names = set(forks)
+    store = getattr(ws, "store", None) if names else None
+
+    def stops(tasks: AgentTasks) -> bool:
+        world = tasks._ws
+        if world is ws:
+            return True
+        return (
+            store is not None
+            and getattr(world, "store", None) is store
+            and getattr(world, "session", None) in names
+        )
+
     with _OPEN_LOCK:
         open_now = list(_OPEN)
-    return sum(tasks.cancel() for tasks in open_now if tasks._ws is ws)
+    return sum(tasks.cancel() for tasks in open_now if stops(tasks))
 
 
 def _given(base: Profile, called: _Called) -> Profile:

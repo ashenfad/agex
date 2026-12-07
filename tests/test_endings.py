@@ -395,6 +395,138 @@ def test_a_call_not_yet_running_when_the_stop_came_is_stopped_too(unbounded):
     assert time.monotonic() - started < 20  # not the 60s the code had
 
 
+class _Ready:
+    """A host object the call's code tells when it is under way."""
+
+    def __init__(self):
+        self.event = threading.Event()
+
+    def now(self) -> None:
+        self.event.set()
+
+
+def _forked(objects, **toolset):
+    """A store and its session ``s``, holding host ``objects``, whose
+    code no tick limit or near timeout ends, with a toolset that runs
+    each call on a fork (and takes ``toolset``'s other keywords)."""
+    from nontainer import PythonConfig
+    from nontainer.adapters.tools import Toolset
+
+    store = Store(memory=True)
+    ws = store.open(
+        "s", python=PythonConfig(timeout=60, tick_limit=None, host_objects=objects)
+    )
+    extra = {k: v(ws) if callable(v) else v for k, v in toolset.items()}
+    return store, ws, Toolset(ws, calls="fork", **extra)
+
+
+def _cancel_when(session, event):
+    """Cancel ``session``'s turn once ``event`` is set, from a thread."""
+
+    def cancel():
+        assert event.wait(20), "the call never got under way"
+        session.cancel()
+
+    threading.Thread(target=cancel, daemon=True).start()
+
+
+def test_a_stop_drops_what_a_forked_call_did():
+    """A call on a fork is killed through the toolset's call table, so
+    the file it wrote before the stop never reaches the session, and the
+    turn ends only once the call has."""
+    from nontainer.conformance.corpus import calls
+
+    ready = _Ready()
+    store, ws, toolset = _forked({"ready": ready})
+    forever = (
+        "open('started.txt', 'w').write('x')\nready.now()\nwhile True:\n    pass\n"
+    )
+    session = agent(calls("run_python", code=forever), says("never said")).session(
+        ws, toolset=toolset
+    )
+
+    async def go():
+        async for event in session.stream("loop"):
+            if isinstance(event, ToolStarted):
+                _cancel_when(session, ready.event)
+        return session.last
+
+    started = time.monotonic()
+    try:
+        assert asyncio.run(go()).status == "cancelled"
+        assert time.monotonic() - started < 20  # not the 60s the code had
+        (call,) = toolset.call_table.calls()
+        assert call.state == "killed"  # and had ended when the turn did
+        assert not ws.files.exists("started.txt")
+        (run,) = session.runs
+        (tool,) = [m for m in run.messages if m.role == "tool"]
+        assert tool.parts[0].content == cut_off(STOPPED)
+    finally:
+        ws.close()
+        store.close()
+
+
+class _Stalls(ScriptedProvider):
+    """A scripted model whose request after its last step waits until
+    the turn is stopped."""
+
+    def __init__(self, *steps):
+        super().__init__(list(steps))
+        self.left = len(steps)
+        self.stalled = threading.Event()
+
+    async def stream(self, *args, **kwargs):
+        if self.left == 0:
+            self.stalled.set()
+            await asyncio.Event().wait()
+        self.left -= 1
+        async for event in super().stream(*args, **kwargs):
+            yield event
+
+
+def test_a_stop_kills_a_forked_call_an_earlier_round_left_running():
+    """A call that came back early (detached, on a note from the person)
+    runs on while the model works; a stop then kills it too, so its
+    change never lands, and the turn ends once it has."""
+    from nontainer.conformance.corpus import calls
+
+    ready = _Ready()
+    store, ws, toolset = _forked(
+        {"ready": ready}, detach=0.05, inbox=lambda ws: ws.inbox()
+    )
+    inbox = toolset.inbox
+    forever = (
+        "open('started.txt', 'w').write('x')\nready.now()\nwhile True:\n    pass\n"
+    )
+    model = _Stalls(calls("run_python", code=forever))
+    session = Agent(model).session(ws, toolset=toolset, inbox=inbox)
+
+    def interject():
+        assert ready.event.wait(20), "the call never got under way"
+        inbox.put("while that runs: hello")
+
+    async def go():
+        async for event in session.stream("loop"):
+            if isinstance(event, ToolStarted):
+                threading.Thread(target=interject, daemon=True).start()
+                _cancel_when(session, model.stalled)
+        return session.last
+
+    started = time.monotonic()
+    try:
+        assert asyncio.run(go()).status == "cancelled"
+        assert time.monotonic() - started < 20  # not the 60s the code had
+        (call,) = toolset.call_table.calls()
+        assert call.state == "killed"  # and had ended when the turn did
+        assert not ws.files.exists("started.txt")
+        (run,) = session.runs
+        (tool,) = [m for m in run.messages if m.role == "tool"]
+        assert "still running" in tool.parts[0].content  # it came back early
+    finally:
+        ws.close()
+        store.close()
+
+
 class _Blocks:
     """A host object whose call blocks in the host, where a stop can't
     reach it (a sandboxed ``time.sleep`` ends on a stop)."""
