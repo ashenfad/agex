@@ -1,6 +1,6 @@
 [project]
 name = "agex"
-version = "0.15.1"
+version = "0.16.0"
 description = "Agents that work in a versioned world: a loop over nontainer, for functional tasks and long-running sessions alike."
 readme = "README.md"
 license = "MIT"
