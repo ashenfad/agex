@@ -6,10 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
-## [Unreleased]
+## [0.15.1] - 2026-12-06
 
 ### Fixed
-- **A stop kills the turn's calls on forks.** With `Toolset(calls="fork")`, `session.cancel()` kills each call the turn started that still runs through the toolset's call table, so it lands nothing, and the turn ends once those calls have.
+- **A stop kills the turn's calls on forks.** With `Toolset(calls="fork")`, `session.cancel()` kills each call the turn started that still runs through the toolset's call table, so it lands nothing, and the turn ends once those calls have; calls an earlier turn left running go on.
 - **A stop cancels the task helpers of code on a fork.** `session.cancel()` stops the helpers a forked call's code has running, and `agex.cancel_tasks(ws, forks=...)` does it for an embedder's own stop.
 
 ## [0.15.0] - 2026-12-06
