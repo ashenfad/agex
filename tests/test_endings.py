@@ -395,15 +395,31 @@ def test_a_call_not_yet_running_when_the_stop_came_is_stopped_too(unbounded):
     assert time.monotonic() - started < 20  # not the 60s the code had
 
 
-def test_the_loop_stays_free_while_a_stopped_call_runs_out(unbounded):
+class _Blocks:
+    """A host object whose call blocks in the host, where a stop can't
+    reach it (a sandboxed ``time.sleep`` ends on a stop)."""
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+
+def test_the_loop_stays_free_while_a_stopped_call_runs_out():
     """One long blocking call runs out though interrupted; the turn
     waits for it off its loop, which goes on serving everything else
     meanwhile (in a host, every other session)."""
+    from nontainer import PythonConfig
     from nontainer.conformance.corpus import calls
 
+    store = Store(memory=True)
+    ws = store.open(
+        "s",
+        python=PythonConfig(
+            timeout=60, tick_limit=None, host_objects={"blocks": _Blocks()}
+        ),
+    )
     session = agent(
-        calls("run_python", code="import time\ntime.sleep(1.5)"), says("never said")
-    ).session(unbounded)
+        calls("run_python", code="blocks.sleep(1.5)"), says("never said")
+    ).session(ws)
     at_cancel = []
     ticks = 0
 
@@ -427,8 +443,12 @@ def test_the_loop_stays_free_while_a_stopped_call_runs_out(unbounded):
         ticker.cancel()
         return session.last
 
-    assert asyncio.run(go()).status == "cancelled"
-    assert ticks - at_cancel[0] >= 10  # it ticked through the wait
+    try:
+        assert asyncio.run(go()).status == "cancelled"
+        assert ticks - at_cancel[0] >= 10  # it ticked through the wait
+    finally:
+        ws.close()
+        store.close()
 
 
 class _WaitsOnTheLoop:
