@@ -466,6 +466,152 @@ def test_a_stop_drops_what_a_forked_call_did():
         store.close()
 
 
+def test_a_forked_call_still_starting_when_the_stop_came_lands_nothing(monkeypatch):
+    """A call whose row isn't in the call table yet when the stop looks
+    there is refused when it gets there: the stop closes the turn's
+    scope at once, so a quick call can't start and land unseen between
+    two of the stop's sweeps."""
+    from nontainer.conformance.corpus import calls
+
+    import agex.agent
+
+    # the gap between sweeps a quick call could slip through, widened
+    monkeypatch.setattr(agex.agent, "_STOP_EVERY", 5.0)
+    store, ws, toolset = _forked({})
+    table = toolset.call_table
+    starting, swept = threading.Event(), threading.Event()
+    start, read = table.start, table.calls
+    reads = 0
+
+    def stalled(*args, **kwargs):
+        starting.set()
+        assert swept.wait(20), "the stop never looked at the call table"
+        return start(*args, **kwargs)
+
+    def counted():
+        nonlocal reads
+        rows = read()
+        if starting.is_set():
+            reads += 1
+            if reads == 2:  # the cancel's sweep, then the turn's end's
+                swept.set()
+        return rows
+
+    monkeypatch.setattr(table, "start", stalled)
+    monkeypatch.setattr(table, "calls", counted)
+    session = agent(
+        calls("run_python", code="open('late.txt', 'w').write('x')"),
+        says("never said"),
+    ).session(ws, toolset=toolset)
+
+    async def go():
+        async for event in session.stream("write"):
+            if isinstance(event, ToolStarted):
+                _cancel_when(session, starting)
+        return session.last
+
+    try:
+        assert asyncio.run(go()).status == "cancelled"
+        assert not ws.files.exists("late.txt")
+        assert read() == []  # refused: the call never started
+    finally:
+        ws.close()
+        store.close()
+
+
+class _Holds:
+    """A host object whose call holds in the host, where a stop can't
+    reach it, until the test lets it go."""
+
+    def __init__(self):
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def hold(self) -> None:
+        self.entered.set()
+        assert self.release.wait(20), "the test never let the call go"
+
+
+class _Delegate:
+    """A delegate's runner that answers once the test lets it."""
+
+    def __init__(self):
+        self.started = threading.Event()
+        self.gate = threading.Event()
+
+    def run(self, session, task, *, budget=None):
+        self.started.set()
+        assert self.gate.wait(20), "the test never let the delegate answer"
+        return f"did {task}"
+
+
+def test_a_stop_leaves_the_turns_delegate_to_the_turns_end():
+    """The stop kills the turn's forked calls at once, but a delegate
+    the turn asked runs on while the turn waits for them: the turn's
+    end stops it, and the agent is told in a note."""
+    from nontainer import PythonConfig
+    from nontainer.adapters.tools import Toolset
+    from nontainer.conformance.corpus import ModelStep, calls
+    from nontainer.conformance.corpus import ToolCall as Asked
+    from nontainer.sessions import Sessions
+
+    holds, delegate = _Holds(), _Delegate()
+    store = Store(memory=True)
+    ws = store.open(
+        "lead",
+        python=PythonConfig(timeout=60, tick_limit=None, host_objects={"holds": holds}),
+    )
+    inbox = ws.inbox()
+    helper = Sessions(ws, delegate, inbox=inbox)
+    toolset = Toolset(ws, calls="fork", sessions=helper, inbox=inbox)
+    table = toolset.call_table
+    ask = {"action": "ask", "name": "scout", "task": "take your time"}
+    session = agent(
+        ModelStep(tool_calls=(Asked(name="sessions", args=ask),)),
+        calls("run_python", code="holds.hold()"),
+        says("never said"),
+    ).session(ws, toolset=toolset, sessions=helper)
+    stopped = threading.Event()
+
+    def cancel():
+        assert holds.entered.wait(20), "the call never got under way"
+        session.cancel()
+        stopped.set()
+
+    threading.Thread(target=cancel, daemon=True).start()
+    said = {}
+    turn = threading.Thread(
+        target=lambda: said.update(outcome=session.say("go")), daemon=True
+    )
+    try:
+        turn.start()
+        assert stopped.wait(20), "the turn was never stopped"
+        assert delegate.started.is_set()
+        (scout,) = [c for c in table.calls() if c.child is not None]
+        (forked,) = [c for c in table.calls() if c.fork is not None]
+        # the turn still waits on its held call: the delegate runs on
+        assert table.get(forked.id).kill_requested
+        assert table.get(scout.id).running
+        assert not table.get(scout.id).kill_requested
+        holds.release.set()
+        turn.join(20)
+        assert said["outcome"].status == "cancelled"
+        assert table.get(scout.id).kill_requested  # stopped as the turn ended
+        delegate.gate.set()
+        table.wait(scout.id, timeout=10)
+        (job,) = helper.list()
+        assert job.status == "killed"
+        [note] = inbox.wait(timeout=10)
+        assert "stopped before it answered" in note.text
+        assert table.get(forked.id).state == "killed"
+    finally:
+        holds.release.set()
+        delegate.gate.set()
+        helper.close()
+        ws.close()
+        store.close()
+
+
 class _Stalls(ScriptedProvider):
     """A scripted model whose request after its last step waits until
     the turn is stopped."""

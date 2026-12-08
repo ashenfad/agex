@@ -581,6 +581,9 @@ class Session:
         # when the running turn started, which tells its calls in the
         # toolset's call table from an earlier turn's
         self._turn_started: float | None = None
+        # the running turn's scope in the toolset's call table, which a
+        # stop closes at once
+        self._turn_scope: str | None = None
         # the toolset call the turn has on a worker thread now
         self._worker: _Worker | None = None
 
@@ -821,8 +824,10 @@ class Session:
         the turn started that still runs is killed through the toolset's
         call table instead, which interrupts it, and a call on a fork
         then lands nothing; the helpers of the code on its fork are
-        cancelled too. Calls an earlier turn left running go on. The turn
-        ends once the calls it stopped have. Safe to call from any thread.
+        cancelled too. The turn's scope in the call table closes at once,
+        so a call still starting when the stop came runs nothing. Calls
+        an earlier turn left running go on. The turn ends once the calls
+        it stopped have. Safe to call from any thread.
 
         ``reason`` is why, in the closing note and the outcome's message
         (:data:`STOPPED` when none is given): the next turn's model
@@ -935,6 +940,7 @@ class Session:
         # the turn delivers it with the rest
         turn = self.ws.turn(run_id, resume=resume, inbox=self.inbox, harness=HARNESS)
         self._turn_started = started
+        self._turn_scope = turn.scope
         self._live = True
         # the turn runs as a task of its own, so this is the turn's alone
         _TURN_LOOP.set(asyncio.get_running_loop())
@@ -1242,8 +1248,8 @@ class Session:
 
         A delegate's run is a row too, but not one of these: it works on
         a branch of its own, so the turn's end need not wait for it, and
-        the turn's end stops it (a turn that ends cancelled closes its
-        scope in the call table)."""
+        the turn's end stops it (a turn that ends cancelled stops every
+        call of its scope in the call table)."""
         since = self._turn_started
         if not self._forking or since is None:
             return []
@@ -1261,21 +1267,31 @@ class Session:
 
         With a toolset that runs calls in place, the code running in the
         workspace is interrupted (``ws.runtime.interrupt()``). With one
-        that runs calls on forks, each call the turn started that still
-        runs is killed through the toolset's call table instead, which
-        interrupts it, and a call on a fork then lands nothing. The
-        workspace's runtime is left alone there: every forked call's
-        runtime is linked to it, so interrupting it would stop the calls
-        an earlier turn left running too. Either way the helpers the
-        agent-defined tasks of that code run, which aren't that code,
-        are cancelled, those of the code on the forks included. Safe
-        from any thread."""
+        that runs calls on forks, the turn's scope in the toolset's call
+        table closes first, stopping the calls on forks in it, so a call
+        whose row wasn't in yet is refused when it gets there rather than
+        run, and land, between two looks at the table. Each call the
+        turn started that still runs is then killed through the table,
+        which interrupts it, and a call on a fork lands nothing. The
+        delegates the turn asked run on until its end, which stops them,
+        and the agent hears of each in a note. The workspace's runtime
+        is left alone there: every forked call's runtime is linked to
+        it, so interrupting it would stop the calls an earlier turn left
+        running too. Either way the helpers the agent-defined tasks of
+        that code run, which aren't that code, are cancelled, those of
+        the code on the forks included. Safe from any thread."""
         from .code_tasks import cancel_tasks
 
         if not self._forking:
             self.ws.runtime.interrupt()
             cancel_tasks(self.ws)
             return []
+        scope = self._turn_scope
+        if scope is not None:
+            try:
+                self.toolset.call_table.cancel(scopes=[scope], stop="forked")
+            except Exception:  # noqa: BLE001 - the sweep below still stops
+                _logger.warning("the turn's scope could not be closed", exc_info=True)
         calls = self._turn_calls()
         for call in calls:
             try:
@@ -1386,6 +1402,7 @@ class RunStream:
             # until the turn has started, none of the calls running are
             # its own: a cancel before then stops no earlier turn's
             session._turn_started = None
+            session._turn_scope = None
             session._worker = None
             task = loop.create_task(
                 session._run(
