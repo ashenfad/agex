@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **A stop closes the turn's scope at once with a forked toolset**, so a forked call still starting when the stop came runs nothing, where a quick one could start and land between two of the stop's sweeps; delegates are still stopped as the turn ends.
+- **Requires nontainer 0.21.3+.**
 
 ## [0.17.0] - 2026-12-07
 

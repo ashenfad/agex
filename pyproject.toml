@@ -27,8 +27,9 @@ dependencies = [
     # One call table for calls and delegates: a delegate's answer comes back
     # as a note in the inbox the helper is given, a stop of the turn that
     # asked reaches its delegates, and Sessions.collect takes back the note
-    # of an answer a typed task hands to its caller.
-    "nontainer>=0.21.1",
+    # of an answer a typed task hands to its caller. A stop closes the turn's
+    # scope while stopping only its forked calls (CallTable.cancel(stop=)).
+    "nontainer>=0.21.3",
     # The provider transport (pydantic_ai.direct); stable within 2.x.
     "pydantic-ai-slim>=2.54,<3",
     # Budgeted previews of a task's inputs, in the brief its model reads,
