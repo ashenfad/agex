@@ -994,7 +994,7 @@ class Session:
                 # a reply to a request that carried the notice
                 after_notice = told
                 # the notes delivered so far go out with this request
-                self.toolset.read()
+                turn.sending()
                 async for event in self._provider.stream(
                     prepared.messages, self._specs, self.agent.settings
                 ):
@@ -1072,17 +1072,14 @@ class Session:
                     )
                     done = self._done()
                     if not done:
-                        noted, notes = await turn.adeliver_apart(
-                            vision=self.toolset.vision
-                        )
+                        # the model reads them only once the round ends:
+                        # until then the turn counts them unsent, and they
+                        # detach the round's next call
+                        noted, notes = await turn.adeliver(vision=self.toolset.vision)
                         if notes:
                             push(_delivered(notes))
                             held.append(noted)
                             held_notes.extend(notes)
-                            # the model reads them only once the round
-                            # ends: until then they still wait, and detach
-                            # the round's next call
-                            self.toolset.unread(notes)
                     push(unended)
                     unended = None
                     if done:
