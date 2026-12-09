@@ -21,6 +21,7 @@ from typing import Any
 
 from nontainer import Store, Workspace
 from nontainer.adapters.corpus_delegates import CorpusDelegates
+from nontainer.adapters.tools import Toolset
 from nontainer.compaction import Policy
 from nontainer.conformance.corpus import Scenario
 from nontainer.conformance.runner import Clock, RunView
@@ -29,6 +30,11 @@ from nontainer.turns import TurnEvent
 from ..agent import CLOSING_NOTE, Agent, Session
 from ..providers.scripted import ScriptedProvider
 from ..record import Run, ToolResult
+
+#: How long a note from the person waits, in seconds, before a running
+#: call comes back as a stand-in: short, since a scenario's gated call
+#: runs until its script ends it, and nothing else runs long.
+DETACH_GRACE = 0.05
 
 __all__ = ["AgexHarness", "AgexSession"]
 
@@ -54,7 +60,21 @@ class AgexSession:
     ) -> None:
         policy = None if budget is None else Policy(budget=budget)
         agent = Agent(ScriptedProvider(clock.next), compaction=policy)
-        self.session: Session = agent.session(ws, sessions=sessions)
+        # The session's inbox, which the toolset listens to: a call
+        # running on a fork comes back as a stand-in once a note from the
+        # person has waited there.
+        inbox = sessions.inbox if sessions is not None else ws.inbox()
+        toolset = Toolset(
+            ws,
+            vision=False,
+            sessions=sessions,
+            inbox=inbox,
+            calls="fork",
+            detach=DETACH_GRACE,
+        )
+        self.session: Session = agent.session(
+            ws, sessions=sessions, inbox=inbox, toolset=toolset
+        )
         self.inbox = self.session.inbox
 
     def turn(self, prompt: str) -> list[TurnEvent]:
@@ -108,7 +128,7 @@ class AgexHarness:
 
     def __init__(self) -> None:
         self.capabilities: frozenset[str] = frozenset(
-            {"resume", "keeps-aborted-runs", "compaction", "delegation"}
+            {"resume", "keeps-aborted-runs", "compaction", "delegation", "detach"}
         )
         self.known_gaps: dict[str, dict[str, str]] = {}
 
