@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
-## [Unreleased]
+## [0.18.0] - 2026-12-08
 
 ### Added
 - **The conformance harness detaches calls**: `AgexHarness` runs `terminal` calls on forks with `detach` and declares it, so nontainer's corpus checks agex's calls in the background (tier 6).
