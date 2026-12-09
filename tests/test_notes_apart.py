@@ -9,6 +9,7 @@ from nontainer import Store
 from nontainer.adapters.tools import Toolset
 from nontainer.conformance.corpus import says, writes
 from nontainer.inbox import NoteImage
+from nontainer.turns import Turn
 from pydantic_ai import messages as pai
 
 from agex import Agent
@@ -140,20 +141,19 @@ def test_notes_of_one_round_go_out_in_one_message(ws):
     assert text.index("after /workspace/a.txt") < text.index("after /workspace/b.txt")
 
 
-def test_a_delivered_note_waits_until_the_next_request(ws):
+def test_a_delivered_note_waits_until_the_next_request(ws, monkeypatch):
     session = agent(writes("/workspace/a.txt", "A"), says("ok")).session(ws)
-    toolset = session.toolset
-    unread = []
-    read = toolset.read
+    unsent = []
+    sending = Turn.sending
 
-    def spy():
-        unread.append(set(toolset._unread))
-        read()
+    def spy(turn: Turn) -> None:
+        unsent.append(set(turn.unsent))
+        sending(turn)
 
-    toolset.read = spy
+    monkeypatch.setattr(Turn, "sending", spy)
     note = session.inbox.put("hello")
     session.say("write a")
-    assert unread == [set(), {note.id}]
+    assert unsent == [set(), {note.id}]
 
 
 def test_a_user_messages_images_survive_the_record_and_the_provider():

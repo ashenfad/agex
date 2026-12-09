@@ -60,20 +60,14 @@ class AgexSession:
     ) -> None:
         policy = None if budget is None else Policy(budget=budget)
         agent = Agent(ScriptedProvider(clock.next), compaction=policy)
-        # The session's inbox, which the toolset listens to: a call
-        # running on a fork comes back as a stand-in once a note from the
-        # person has waited there.
-        inbox = sessions.inbox if sessions is not None else ws.inbox()
+        # A call running on a fork comes back as a stand-in once a note
+        # from the person has waited in the toolset's inbox: the helper's,
+        # else the session's.
         toolset = Toolset(
-            ws,
-            vision=False,
-            sessions=sessions,
-            inbox=inbox,
-            calls="fork",
-            detach=DETACH_GRACE,
+            ws, vision=False, sessions=sessions, calls="fork", detach=DETACH_GRACE
         )
         self.session: Session = agent.session(
-            ws, sessions=sessions, inbox=inbox, toolset=toolset
+            ws, sessions=sessions, inbox=toolset.inbox, toolset=toolset
         )
         self.inbox = self.session.inbox
 
