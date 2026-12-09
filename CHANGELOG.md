@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Requires nontainer 0.22.0+.**
+- **A stopped turn stops its calls once, then waits for them to end**: with a forked toolset the workspace's own code is interrupted too, since an interrupt no longer reaches a call on a fork.
 
 ## [0.17.1] - 2026-12-08
 
