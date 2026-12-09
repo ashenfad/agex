@@ -1299,14 +1299,17 @@ class Session:
         cancel_tasks(self.ws, forks=[c.fork for c in calls if c.fork is not None])
         return calls
 
-    def _interrupt_code(self) -> None:
+    def _interrupt_code(self, forks: list[str]) -> None:
         """Interrupt the code running in the workspace again, and cancel
-        the helpers it started: a call that had not reached its sandbox
-        when the stop came would otherwise run to its end."""
+        the helpers the agent-defined tasks of that code and of the code
+        on ``forks`` run: a call that had not reached its sandbox when
+        the stop came would otherwise run to its end, and a helper
+        registered after the last sweep holds its call open, which an
+        interrupt of the fork's sandbox does not reach."""
         from .code_tasks import cancel_tasks
 
         self.ws.runtime.interrupt()
-        cancel_tasks(self.ws)
+        cancel_tasks(self.ws, forks=forks)
 
     def _end_calls(self, worker: _Worker | None) -> None:
         """Stop what a stopped turn's tool calls have going, and wait for
@@ -1318,20 +1321,29 @@ class Session:
 
         The table's calls are stopped once: the turn's scope is closed,
         so none of its calls starts after, and the table interrupts a
-        killed call until it ends. The workspace's code is interrupted
-        again between waits until the cut-off call returns and the
-        workspace is free."""
+        killed call until it ends. Between waits the helpers of the
+        workspace's code and of the killed calls' forks are cancelled
+        again, until every one of those calls has ended, and until the
+        cut-off call returns and the workspace is free its code is
+        interrupted again too."""
+        from .code_tasks import cancel_tasks
+
         killed = self._stop_calls()
+        forks = [c.fork for c in killed if c.fork is not None]
         while worker is not None and not worker.settle(_STOP_EVERY):
-            self._interrupt_code()
+            self._interrupt_code(forks)
         while not self.ws.lock.acquire(timeout=_STOP_EVERY):
-            self._interrupt_code()
+            self._interrupt_code(forks)
         self.ws.lock.release()
         for call in killed:
-            try:
-                self.toolset.call_table.wait(call.id)
-            except KeyError:
-                pass  # no longer kept: it ended
+            while True:
+                try:
+                    if not self.toolset.call_table.wait(call.id, _STOP_EVERY).running:
+                        break
+                except KeyError:
+                    break  # no longer kept: it ended
+                # the workspace is free by now: only a helper can hold it
+                cancel_tasks(self.ws, forks=forks)
 
 
 class _Worker:
