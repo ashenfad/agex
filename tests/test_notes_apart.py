@@ -173,3 +173,15 @@ def test_a_user_messages_images_survive_the_record_and_the_provider():
         _size([message])
         > _size([Message(id="m2", role="user", parts=(Text(text="look"),))]) + 100
     )
+
+
+def test_held_events_precede_the_prompt_once_without_a_tool_call(ws):
+    session = agent(says("ok"), says("again")).session(ws)
+    session.inbox.put("Calendar changed", kind="event", label="planner", hold=True)
+    assert session.say("check slots").status == "completed"
+    note, prompt, _ = session.runs[0].messages
+    assert "event from planner" in note.text and "Calendar changed" in note.text
+    assert prompt.text == "check slots"
+    assert not session.inbox.pending() and not session.inbox.delivered()
+    assert session.say("all done").status == "completed"
+    assert session.runs[1].messages[0].text == "all done"

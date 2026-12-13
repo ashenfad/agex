@@ -946,17 +946,15 @@ class Session:
         _TURN_LOOP.set(asyncio.get_running_loop())
         try:
             push(RunStarted(run_id=run_id))
-            if wake:
+            if not resume:
                 vision = self.toolset.vision
-                opening = await turn.aopening(vision=vision)
-                images = _note_images(turn.opened) if vision else ()
-                messages.append(
-                    Message(
-                        id=new_id(),
-                        role="user",
-                        parts=(Text(text=opening or WOKEN), *images),
+                opening = await turn.aopening(vision=vision, woken=wake)
+                if opening or wake:
+                    # Keep the person's prompt separate and last. An ordinary
+                    # turn takes only notes held for a turn boundary.
+                    messages.insert(
+                        0, _notes_message([opening or WOKEN], turn.opened, vision)
                     )
-                )
             # every model call counts against max_steps, summaries too
             made = 0
             # the tool calls this run has made, a resumed run's before
