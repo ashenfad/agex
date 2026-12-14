@@ -81,6 +81,31 @@ def test_a_run_over_budget_folds_its_earlier_steps(ws):
     assert "Reply with the summary alone" in asked
 
 
+def test_a_fold_keeps_held_notes_and_the_prompt_including_its_image(ws):
+    import base64
+
+    from nontainer.adapters.tools import Toolset
+
+    from agex.providers.pydanticai import from_messages
+    from agex.record import Image
+
+    a, provider = agent(*STEPS, summarizes(SUMMARY), says("done"))
+    session = a.session(ws, toolset=Toolset(ws, vision=True))
+    session.inbox.put("Calendar changed", kind="event", label="planner", hold=True)
+    image = Image(
+        data=base64.b64encode(_png_header(2, 2)).decode(), media_type="image/png"
+    )
+    assert session.say("Compare this schedule.", images=[image]).status == "completed"
+    assert SUMMARY in texts(provider.seen[-1])
+    sent = from_messages(provider.seen[-1])
+    note, prompt = session.runs[0].messages[:2]
+    assert image in prompt.parts
+    assert [m.parts for m in sent if m.role == "user"][-2:] == [
+        note.parts,
+        prompt.parts,
+    ]
+
+
 def test_the_stored_run_keeps_every_message_and_the_reply_names_its_fold(ws):
     a, _ = agent(*STEPS, summarizes(SUMMARY), says("done"))
     session = a.session(ws)
