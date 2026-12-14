@@ -9,10 +9,10 @@ its own, and this is agex's:
 
 - **What the model is sent.** The fold in force replaces every message
   up to its anchor with the summary pair (``summary_message`` and
-  ``ACK``). When the anchor is inside a run, that run's opening message
-  (the person's prompt, or a task's brief) is sent again after the
-  pair, so the model always has the request it is working on, and the
-  roles still alternate. Everything after the anchor is sent as it is,
+  ``ACK``). When the anchor is inside a run, its opening messages
+  (any held notes and the person's prompt, or a task's brief) follow
+  the pair so the model always has the request it is working on.
+  Everything after the anchor is sent as it is,
   but for the reasoning in a reply made under another fold.
 - **Reasoning across a fold.** Providers bind reasoning to the exact
   request it was written for (Claude checks each thinking block's
@@ -114,14 +114,21 @@ class _Seq:
 
     def removed(self, anchor: str | None) -> set[int]:
         """What a fold ending at ``anchor`` keeps out of a request: every
-        message up to it, but the opening message of a run it ends
+        message up to it, but the opening messages of a run it ends
         inside."""
         end = self.index(anchor)
         if end is None:
             return set()
         run = [i for i, r in enumerate(self.runs) if r == self.runs[end]]
-        kept = run[0] if end != run[-1] else None
-        return {i for i in range(end + 1) if i != kept}
+        removed = set(range(end + 1))
+        if end != run[-1]:
+            # Held notes can precede the prompt. Later notes between
+            # tool calls belong to the steps being summarized.
+            for i in run:
+                if self.messages[i].role != "user":
+                    break
+                removed.discard(i)
+        return removed
 
     def cut(self) -> int | None:
         """Where a new fold would end: the latest tool result before the
