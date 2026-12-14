@@ -83,6 +83,7 @@ from .task import (
     _begin,
     _brief,
     _schema,
+    _task_profile,
     _TaskSession,
     _with_objects,
 )
@@ -475,7 +476,7 @@ class AgentTasks:
         """The world's host objects, by name: what a task's parameters
         can't be named, since its helper may hold them too, and what its
         ``objects=`` can name."""
-        return sorted(self._ws.runtime.python_config.host_objects)
+        return sorted(_task_profile(self._ws).python.host_objects)
 
     def call(
         self, spec: dict[str, Any], inputs: dict[str, bytes], primer: str
@@ -515,7 +516,7 @@ class AgentTasks:
     def _base(self) -> Profile:
         """The caller's profile without ``agex``: a helper doesn't make
         helpers."""
-        profile = Profile.of(self._ws)
+        profile = _task_profile(self._ws)
         python = profile.python
         kept = {
             name: entry
