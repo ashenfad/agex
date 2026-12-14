@@ -159,6 +159,17 @@ workspace's last commit, so the agent can read its files, and your
 workspace is never touched. `keep=True` keeps the fork, and `out.ref`
 names it.
 
+When Nontainer environments are enabled, pass the open workspace as
+`world=ws` to run or resume a typed task. The task uses the selected
+resources. Keep that workspace and its invocation open until the task
+finishes. Helpers get their own host-object factory results. A service
+client bound to the caller stays with the caller.
+
+A typed task called without `world=` still needs an ordinary agent profile
+with static `host_objects`. Agent-defined tasks using
+`agent_tasks(agent, scratch=True)` already have a calling workspace, so
+they can use environment-selected resources.
+
 **A task that asks.** Its code can stop to ask the caller with
 `task.needs_input(question)`. The outcome carries the question, and
 `resume` carries on in the same world with the answer:

@@ -784,6 +784,14 @@ def _refuse_unsendable(
         )
 
 
+def _task_profile(world: Workspace) -> Profile:
+    """Borrow this invocation's selected grants, retaining per-world factories.
+
+    Earlier versions of nontainer had only one set of host objects.
+    """
+    return getattr(Profile, "selected", Profile.of)(world)
+
+
 def _with_objects(
     profile: Profile, objects: Mapping[str, Any], classes: tuple[type, ...]
 ) -> Profile:
@@ -1113,7 +1121,7 @@ class Task(Generic[T]):
                 )
             store, base = kept
         else:
-            store, base = _store_of(self.spec.name, world), Profile.of(world)
+            store, base = _store_of(self.spec.name, world), _task_profile(world)
         plane = await asyncio.wrap_future(_WORLDS.submit(_read, store, ref))
         self._waiting(ref, plane, world)
         inputs = self._restore(plane["inputs"], live_inputs)
@@ -1251,13 +1259,20 @@ class Task(Generic[T]):
             return _World(ws, name, put_away)
 
         profile = self._profile(
-            Profile.of(world), world.runtime.executor, entries, task
+            _task_profile(world), world.runtime.executor, entries, task
         )
         store = _store_of(self.spec.name, world)
         name = f"{world.session}.{self.spec.name}-{new_id()[:8]}"
         # from the last commit, so the caller's branch gains nothing,
         # not even a commit of the writes it has pending
-        world.fork(name, at=world.head, inherit="fresh").close()
+        if getattr(world, "environment_context", None) is not None:
+            # Workspace.fork would first open a new live environment for
+            # the temporary branch, even when this caller is a test.
+            store.fork(
+                world.session, name, at=world.head, inherit="fresh", root=world.root
+            ).close()
+        else:
+            world.fork(name, at=world.head, inherit="fresh").close()
         try:
             fork = store.open(name, profile=profile)
         except BaseException:

@@ -33,6 +33,7 @@ from nontainer import HostObject, Workspace, values
 
 from .code_tasks import _Called, _reply
 from .stubs import AgexStub
+from .task import _task_profile
 
 __all__ = ["StandInTasks", "stand_in_tasks"]
 
@@ -62,7 +63,7 @@ class StandInTasks:
 
     def held(self) -> list[str]:
         """The world's host objects, by name."""
-        return sorted(self._ws.runtime.python_config.host_objects)
+        return sorted(_task_profile(self._ws).python.host_objects)
 
     def call(
         self, spec: dict[str, Any], inputs: dict[str, bytes], primer: str
