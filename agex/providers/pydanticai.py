@@ -20,6 +20,7 @@ from dataclasses import replace
 from typing import Any
 
 from nontainer.turns import TextDelta, ThinkingDelta
+from pydantic import TypeAdapter, ValidationError
 from pydantic_ai import messages as pai
 from pydantic_ai.direct import model_request_stream
 from pydantic_ai.exceptions import ModelHTTPError
@@ -248,6 +249,41 @@ def to_messages(messages: Sequence[Message]) -> list[pai.ModelMessage]:
 # -- pydantic-ai to agex messages ---------------------------------------------------
 
 
+_ARGUMENTS = TypeAdapter(dict[str, Any])
+
+
+def _tool_arguments(
+    part: pai.ToolCallPart, *, limited: bool
+) -> tuple[dict[str, Any], str | None]:
+    # args_as_dict() can wrap broken JSON in a dict with an INVALID_JSON
+    # key. Such a dict is safe to serialize but unsafe to execute, even
+    # for a tool that accepts arbitrary keywords. Check the original input.
+    raw = part.args
+    if isinstance(raw, dict):
+        return raw, None
+    if raw:
+        try:
+            return _ARGUMENTS.validate_json(raw), None
+        except ValidationError:
+            pass
+    elif not limited:
+        return {}, None
+
+    if limited:
+        message = (
+            "Tool did not run. The response reached its output token limit "
+            "before the arguments were complete. Retry with smaller arguments "
+            "in separate replies."
+        )
+        if part.tool_name == "file_write":
+            message += (
+                " Write a smaller file first, then use incremental edits "
+                "or split the content across files."
+            )
+        return {}, message
+    return {}, "Tool did not run. Retry with a valid JSON object for the arguments."
+
+
 def from_response(response: pai.ModelResponse, *, id: str | None = None) -> Message:
     """A model reply as an assistant message. Parts agex does not keep
     (native tool calls, files) are left out, and logged."""
@@ -273,11 +309,17 @@ def from_response(response: pai.ModelResponse, *, id: str | None = None) -> Mess
                 )
             )
         elif isinstance(part, pai.ToolCallPart):
+            args, argument_error = _tool_arguments(
+                part,
+                limited=response.finish_reason == "length"
+                and part is response.parts[-1],
+            )
             parts.append(
                 ToolCall(
                     call_id=part.tool_call_id,
                     name=part.tool_name,
-                    args=part.args_as_dict(),
+                    args=args,
+                    argument_error=argument_error,
                     id=part.id,
                     provider=part.provider_name,
                     details=_details(part.provider_details),

@@ -6,8 +6,11 @@ import pytest
 from nontainer import Store
 from nontainer.adapters.tools import Tool, ToolImage, ToolOutput, Toolset
 from nontainer.conformance.corpus import calls, says
+from pydantic_ai import messages as pai
 
 from agex import Agent
+from agex.providers import Reply
+from agex.providers.pydanticai import from_response
 from agex.providers.scripted import ScriptedProvider
 
 
@@ -44,6 +47,54 @@ LOOKUP = Tool(
 def result_of(session) -> str:
     (result,) = session.runs[-1].messages[2].parts
     return result.content
+
+
+def test_partial_write_skips_dispatch_and_the_model_can_retry(ws):
+    invoked = []
+
+    def write(**kwargs):
+        invoked.append(kwargs)
+        return ToolOutput(text="written")
+
+    partial = pai.ModelResponse(
+        parts=[
+            pai.ToolCallPart("file_write", '{"path":"a","content":"first"}', "good"),
+            pai.ToolCallPart("file_write", '{"path":"b","content":"partial', "cut"),
+        ],
+        finish_reason="length",
+    )
+
+    class Provider(ScriptedProvider):
+        async def stream(self, messages, tools, settings):
+            if messages[-1].role == "user":
+                yield Reply(message=from_response(partial))
+                return
+            async for event in super().stream(messages, tools, settings):
+                yield event
+
+    provider = Provider([calls("file_write", path="b", content="small"), says("done")])
+    tool = Tool(
+        name="file_write",
+        description="Write",
+        parameters={"type": "object"},
+        call=write,
+    )
+    session = Agent(provider).session(ws, tools=[tool])
+    assert session.say("write both").status == "completed"
+    assert invoked == [
+        {"path": "a", "content": "first"},
+        {"path": "b", "content": "small"},
+    ]
+    # The next request pairs the error with the original id and leaves
+    # the successful sibling alone. Neither contains partial arguments.
+    _, reply, results = provider.seen[0]
+    assert [part.tool_call_id for part in reply.parts] == ["good", "cut"]
+    assert reply.parts[1].args == {}
+    good, cut = results.parts
+    assert good.outcome == "success"
+    assert cut.tool_call_id == "cut" and cut.outcome == "failed"
+    assert "output token limit" in cut.content and "split" in cut.content
+    assert "INVALID_JSON" not in cut.content
 
 
 def test_by_default_a_session_offers_the_workspaces_own_tools(ws):

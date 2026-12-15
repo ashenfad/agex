@@ -93,12 +93,16 @@ class ToolCall:
     OpenAI Responses ``fc_...`` id), and ``details`` what else it
     attached (Gemini's ``thought_signature``). Both go back with the
     call, or the provider may refuse the next request.
+
+    An ``argument_error`` means the provider could not decode the call.
+    Its args are empty and the loop returns the error without running it.
     """
 
     kind: Literal["tool_call"] = "tool_call"
     call_id: str
     name: str
     args: dict[str, Any] = field(default_factory=dict)
+    argument_error: str | None = None
     id: str | None = None
     provider: str | None = None
     details: dict[str, Any] | None = None

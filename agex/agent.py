@@ -1217,6 +1217,8 @@ class Session:
         """What the tool returned. A tool the model made up, arguments
         that do not fit, or a tool that raises is a failed call the
         model reads, not an error out of the turn."""
+        if call.argument_error is not None:
+            return ToolOutput(text=call.argument_error, is_error=True)
         tool = self._tools.get(call.name)
         if tool is None:
             known = ", ".join(sorted(self._tools))

@@ -78,10 +78,13 @@ def test_a_run_reads_back_from_its_json():
         "call_id": "toolu_1",
         "name": "file_write",
         "args": {"path": "a"},
+        "argument_error": None,
         "id": None,
         "provider": None,
         "details": None,
     }
+    assert load_run(data) == run
+    del data["messages"][2]["parts"][2]["argument_error"]  # older records
     assert load_run(data) == run
 
 
