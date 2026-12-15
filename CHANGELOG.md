@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Incomplete tool calls.** Agents skip malformed calls and explain how to retry when a response reaches its output token limit.
+
 ## [0.18.2] - 2026-12-14
 
 ### Fixed

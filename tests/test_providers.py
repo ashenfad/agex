@@ -105,6 +105,40 @@ async def test_a_tool_call_round_trips_with_its_provider_id():
     assert sent_result.outcome == "success"
 
 
+@pytest.mark.parametrize("args", ['{"path":', "[]", "null"])
+def test_bad_arguments_without_a_length_stop_do_not_blame_the_limit(args):
+    (call,) = from_response(
+        pai.ModelResponse(parts=[pai.ToolCallPart("lookup", args)])
+    ).parts
+    assert call.args == {}
+    assert "valid JSON object" in call.argument_error
+    assert "limit" not in call.argument_error
+
+
+@pytest.mark.parametrize(
+    "args", [{"INVALID_JSON": "real"}, '{"INVALID_JSON":"real"}', {}, "{}"]
+)
+def test_complete_calls_are_valid_even_at_the_output_limit(args):
+    (call,) = from_response(
+        pai.ModelResponse(
+            parts=[pai.ToolCallPart("lookup", args)], finish_reason="length"
+        )
+    ).parts
+    assert call.argument_error is None
+    assert call.args == ({"INVALID_JSON": "real"} if "INVALID_JSON" in args else {})
+
+
+@pytest.mark.parametrize("args", [None, ""])
+def test_hit_limit_before_arguments_arrived(args):
+    part = pai.ToolCallPart("lookup", args)
+    (cut,) = from_response(
+        pai.ModelResponse(parts=[part], finish_reason="length")
+    ).parts
+    assert "output token limit" in cut.argument_error
+    (empty,) = from_response(pai.ModelResponse(parts=[part])).parts
+    assert empty.args == {} and empty.argument_error is None
+
+
 async def test_each_call_gets_an_id_of_its_own():
     provider = ScriptedProvider([calls("t", n=1), calls("t", n=2)])
     _, first = await collect(provider, [user("go")])
