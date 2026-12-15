@@ -8,7 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.2] - 2026-12-14
+
 ### Fixed
+- Agent-defined tasks and typed tasks created from a world use the selected environment’s resources, keeping test work isolated from live data.
 - **Anthropic tool errors.** Failed tools keep their screenshots alongside the text-only error so the model can inspect them and continue.
 
 ## [0.18.1] - 2026-12-14
