@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import logging
 from collections.abc import AsyncIterator, Sequence
+from dataclasses import replace
 from typing import Any
 
 from nontainer.turns import TextDelta, ThinkingDelta
@@ -147,6 +148,36 @@ def _request_parts(message: Message) -> list[pai.ModelRequestPart]:
         for p in message.parts
         if isinstance(p, ToolResult)
     ]
+
+
+def _anthropic_tool_images(request: pai.ModelRequest) -> None:
+    """Anthropic only accepts text inside a failed tool_result.
+
+    Keep the screenshots in the same turn, after *all* parallel results and
+    before any follow-up prompt. Only edit the freshly mapped wire request.
+    """
+    parts = list(request.parts)
+    attachments: list[pai.UserPromptPart] = []
+    after_tools = 0
+    for index, part in enumerate(parts):
+        if not isinstance(part, pai.ToolReturnPart):
+            continue
+        after_tools = index + 1
+        if part.outcome == "failed" and isinstance(part.content, list):
+            # _request_parts packs exactly [text, *images] for a tool.
+            text, *images = part.content
+            parts[index] = replace(part, content=text or "Tool failed")
+            attachments.append(
+                pai.UserPromptPart(
+                    content=[
+                        f"Images from failed tool call {part.tool_call_id}",
+                        *images,
+                    ]
+                )
+            )
+    if attachments:
+        parts[after_tools:after_tools] = attachments
+        request.parts = parts
 
 
 def _response_part(part: Part) -> pai.ModelResponsePart | None:
@@ -475,9 +506,14 @@ class PydanticAIProvider:
             ],
             allow_text_output=True,
         )
+        mapped = to_messages(messages)
+        if self.model.system == "anthropic":
+            for message in mapped:
+                if isinstance(message, pai.ModelRequest):
+                    _anthropic_tool_images(message)
         async with model_request_stream(
             self.model,
-            to_messages(messages),
+            mapped,
             model_settings=_model_settings(settings),
             model_request_parameters=parameters,
         ) as response:

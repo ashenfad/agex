@@ -298,6 +298,73 @@ def test_a_tool_results_images_map_to_pydantic_ai_and_back():
     assert _without_ids(from_messages(mapped)) == _without_ids(conversation)
 
 
+async def test_anthropic_keeps_failed_screenshots_after_parallel_tool_results():
+    """Capture the actual Anthropic JSON, including a replayed failure."""
+    import json
+
+    anthropic = pytest.importorskip("anthropic")
+    try:
+        import httpx2 as httpx
+    except ImportError:
+        import httpx
+    from pydantic_ai.models.anthropic import AnthropicModel
+    from pydantic_ai.providers.anthropic import AnthropicProvider
+
+    sent = []
+
+    def capture(request):
+        sent.append(json.loads(request.content))
+        # Stop at the HTTP boundary. No model, credentials or network required.
+        return httpx.Response(400, json={"error": {"message": "captured"}})
+
+    png = Image(data=base64.b64encode(b"png").decode(), media_type="image/png")
+    calls = tuple(
+        ToolCall(call_id=cid, name="test_app", args={}) for cid in ("bad", "good")
+    )
+    results = tuple(
+        ToolResult(
+            call_id=call.call_id,
+            name=call.name,
+            content=call.call_id,
+            images=(png,),
+            is_error=call.call_id == "bad",
+        )
+        for call in calls
+    )
+    conversation = [
+        user("check"),
+        Message(id="a", role="assistant", parts=calls),
+        *(Message(id=r.call_id, role="tool", parts=(r,)) for r in results),
+        user("again"),
+    ]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(capture)) as http:
+        client = anthropic.AsyncAnthropic(
+            api_key="test", http_client=http, max_retries=0
+        )
+        model = AnthropicModel(
+            "claude-sonnet-5-5", provider=AnthropicProvider(anthropic_client=client)
+        )
+        with pytest.raises(ModelHTTPError, match="captured"):
+            await collect(PydanticAIProvider(model), conversation)
+
+    (payload,) = sent
+    blocks = payload["messages"][-1]["content"]
+    failed, success = blocks[:2]
+    assert failed["is_error"] and failed["tool_use_id"] == "bad"
+    assert failed["content"] == [{"type": "text", "text": "bad"}]
+    assert success["tool_use_id"] == "good" and not success["is_error"]
+    assert success["content"][1]["type"] == "image"
+    label, image, followup = blocks[2:]
+    assert "bad" in label["text"]
+    assert image == success["content"][1]
+    assert followup["text"] == "again"
+    # Keep the public conversion lossless for storage and other transports.
+    back = from_messages(to_messages(conversation))
+    assert [p for m in back for p in m.parts if isinstance(p, ToolResult)] == list(
+        results
+    )
+
+
 def test_a_tool_returning_one_image_as_itself_keeps_it():
     """pydantic-ai lets a tool return one image as its whole content,
     not in a list; importing it keeps the image."""
